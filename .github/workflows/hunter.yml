@@ -61,4 +61,3 @@ jobs:
             git pull --rebase
             git push
           fi
-          fi
