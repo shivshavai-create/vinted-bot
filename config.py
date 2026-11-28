@@ -3,7 +3,6 @@ import os
 
 # ---------------------------------------------------------------
 # WEBHOOKS: one Discord channel per destination, each fed by a GitHub Secret
-# (the "sniper" channel is gone: everything is sorted into these)
 # ---------------------------------------------------------------
 WEBHOOK_SECRETS = {
     "carhartt": "DISCORD_WEBHOOK_CARHARTT",
@@ -13,6 +12,11 @@ WEBHOOK_SECRETS = {
     "patagonia": "DISCORD_WEBHOOK_PATAGONIA",
     "nikeshoes": "DISCORD_WEBHOOK_NIKESHOES",
     "mertra": "DISCORD_WEBHOOK_MERTRA",
+    "stonecp": "DISCORD_WEBHOOK_STONECP",
+    "consoles": "DISCORD_WEBHOOK_CONSOLES",
+    "vintagetees": "DISCORD_WEBHOOK_VINTAGETEES",
+    "nbshoes": "DISCORD_WEBHOOK_NBSHOES",
+    "adidasshoes": "DISCORD_WEBHOOK_ADIDASSHOES",
 }
 
 # Every search belongs to a CATEGORY. The category decides the rules, tag, colour,
@@ -24,8 +28,13 @@ CATEGORY_DESTINATION = {
     "football": "footballshirts",
     "cameras": "cameras",
     "patagonia": "patagonia",
-    "shoes": "nikeshoes",
+    "shoes": "nikeshoes",            # Nike + Jordan ONLY
     "mertra_tnf": "mertra",
+    "stone_cp": "stonecp",
+    "consoles": "consoles",
+    "vintage_tees": "vintagetees",
+    "nb_shoes": "nbshoes",
+    "adidas_shoes": "adidasshoes",
 }
 
 # (kept the old name: these are the enabled categories)
@@ -53,8 +62,13 @@ CATEGORY_TAG = {
     "patagonia": "[PATAGONIA]",
     "carhartt": "[CARHARTT]",
     "dickies": "[DICKIES]",
-    "shoes": "[SHOES]",
+    "shoes": "[NIKE]",
     "mertra_tnf": "[MERTRA]",
+    "stone_cp": "[STONE/CP]",
+    "consoles": "[CONSOLE]",
+    "vintage_tees": "[VINTAGE TEE]",
+    "nb_shoes": "[NB]",
+    "adidas_shoes": "[ADIDAS]",
 }
 CATEGORY_COLOUR = {
     "ralph_lauren": 0x1B2A6B,   # navy blue
@@ -65,6 +79,11 @@ CATEGORY_COLOUR = {
     "dickies": 0x7F8C8D,        # grey
     "shoes": 0xE74C3C,          # red
     "mertra_tnf": 0x1ABC9C,     # teal
+    "stone_cp": 0x34495E,       # slate
+    "consoles": 0x3498DB,       # blue
+    "vintage_tees": 0xE91E63,   # pink
+    "nb_shoes": 0xBDC3C7,       # silver grey
+    "adidas_shoes": 0x00BCD4,   # cyan
 }
 BUNDLE_COLOUR = 0xFFD700        # gold
 
@@ -78,11 +97,18 @@ CATEGORY_BOT_NAME = {
     "patagonia": "Fleece Finder \U0001F9F6",
     "shoes": "Sole Sniper \U0001F45F",
     "mertra_tnf": "Mertra Radar \U0001F4E1",
+    "stone_cp": "Compass Hunter \U0001F9ED",
+    "consoles": "Pixel Pawn \U0001F3AE",
+    "vintage_tees": "Tee Scout \U0001F455",
+    "nb_shoes": "Grey Day Sniper \U0001F45F",
+    "adidas_shoes": "Three Stripes Hunter \U0001F45F",
 }
 CATEGORY_ICON = {
     "carhartt": "\U0001F9E5", "dickies": "\U0001F9E5", "ralph_lauren": "\U0001F3C7",
     "football": "\u26BD", "cameras": "\U0001F4F7", "patagonia": "\U0001F9F6",
-    "shoes": "\U0001F45F", "mertra_tnf": "\U0001F4E1",
+    "shoes": "\U0001F45F", "mertra_tnf": "\U0001F4E1", "stone_cp": "\U0001F9ED",
+    "consoles": "\U0001F3AE", "vintage_tees": "\U0001F455", "nb_shoes": "\U0001F45F",
+    "adidas_shoes": "\U0001F45F",
 }
 BUNDLE_BOT_NAME = "Wardrobe Watch \U0001F4E6"
 DEFAULT_BOT_NAME = "Deal Hunter"
@@ -94,7 +120,7 @@ CATEGORY_AVATAR = {}
 # role, Copy Role ID). e.g. {"cameras": "123456789012345678"}
 ROLE_PING_IDS = {}
 
-# Profit tier shown in the title: (profit at asking price, label). Highest first.
+# Profit tier shown in the description: (profit at asking price, label). Highest first.
 PROFIT_TIERS = [
     (40.0, "\U0001F48E JACKPOT"),
     (20.0, "\U0001F525 GREAT"),
@@ -120,6 +146,29 @@ BUNDLE_ALSO_POST_TO = {"mertra": "carhartt"}    # set to {} to switch this off
 PING_TEXT = "@here \U0001F6A8 Mertra bargain!"
 
 # ---------------------------------------------------------------
+# INSTANT BARGAIN FILTER (every alert must pass this on top of the profit rules)
+# A listing is only sent when it is at least MIN_DISCOUNT below my resell estimate
+# AND the net profit (after fees + postage) is at least MIN_PROFIT.
+# INSTANT_BARGAIN_BY_CHANNEL = {category: (min_discount, min_profit)} overrides the
+# defaults. Cheap-ticket categories get a lower profit floor so they are not silent.
+# Set INSTANT_BARGAIN_BY_CHANNEL = {} for a flat 40% / GBP 15 everywhere.
+# ---------------------------------------------------------------
+INSTANT_BARGAIN_ENABLED = True
+INSTANT_BARGAIN_MIN_DISCOUNT = 0.40
+INSTANT_BARGAIN_MIN_PROFIT = 15.0
+INSTANT_BARGAIN_BY_CHANNEL = {
+    "carhartt": (0.40, 10.0),
+    "dickies": (0.40, 8.0),
+    "ralph_lauren": (0.40, 8.0),
+    "mertra_tnf": (0.40, 8.0),
+    "football": (0.40, 8.0),
+    "cameras": (0.40, 10.0),
+    "patagonia": (0.40, 10.0),
+    "vintage_tees": (0.40, 8.0),
+    "consoles": (0.40, 12.0),
+}
+
+# ---------------------------------------------------------------
 # MONEY RULES
 # ---------------------------------------------------------------
 MIN_BUY_PRICE = 5.0
@@ -129,9 +178,20 @@ RESELL_FEE_PCT = 0.128     # set 0.0 if you resell on Vinted
 POSTAGE_COST = 2.50
 
 # Rules for one category
-ROI_BY_CHANNEL = {"shoes": 0.6, "cameras": 0.6, "football": 0.8, "patagonia": 0.8}
-MIN_PROFIT_BY_CHANNEL = {"shoes": 12.0, "cameras": 10.0, "football": 7.0, "patagonia": 8.0}
-POSTAGE_BY_CHANNEL = {"shoes": 5.0, "cameras": 4.0, "football": 3.0, "patagonia": 3.5}
+ROI_BY_CHANNEL = {
+    "shoes": 0.6, "cameras": 0.6, "football": 0.8, "patagonia": 0.8,
+    "ralph_lauren": 0.7, "stone_cp": 0.8, "consoles": 0.6, "vintage_tees": 0.8,
+    "nb_shoes": 0.6, "adidas_shoes": 0.6,
+}
+MIN_PROFIT_BY_CHANNEL = {
+    "shoes": 12.0, "cameras": 10.0, "football": 7.0, "patagonia": 8.0,
+    "stone_cp": 12.0, "consoles": 12.0, "vintage_tees": 7.0,
+    "nb_shoes": 12.0, "adidas_shoes": 12.0,
+}
+POSTAGE_BY_CHANNEL = {
+    "shoes": 5.0, "cameras": 4.0, "football": 3.0, "patagonia": 3.5,
+    "stone_cp": 3.5, "consoles": 4.5, "nb_shoes": 5.0, "adidas_shoes": 5.0,
+}
 
 # Looser rules when a RARE keyword is found (see RARE_WORDS)
 RARE_MIN_NET_PROFIT = 4.0
@@ -146,7 +206,8 @@ MAX_ALERTS_PER_RUN = 25
 MAX_ALERTS_PER_CHANNEL = 3      # per category
 MAX_ALERTS_BY_CHANNEL = {
     "mertra_tnf": 5, "shoes": 5, "cameras": 5, "football": 5,
-    "patagonia": 4, "ralph_lauren": 4,
+    "patagonia": 4, "ralph_lauren": 4, "stone_cp": 4, "consoles": 5,
+    "vintage_tees": 4, "nb_shoes": 5, "adidas_shoes": 5,
 }
 
 # ---------------------------------------------------------------
@@ -155,7 +216,14 @@ MAX_ALERTS_BY_CHANNEL = {
 SEEN_RETENTION_DAYS = 45
 ALERTED_ID_RETENTION_DAYS = 180
 ALERTED_RELIST_RETENTION_DAYS = 60
-TIME_BUDGET_SECONDS = 780       # stop searching after 13 minutes and save state
+
+# ---------------------------------------------------------------
+# SPEED (runs every 5 minutes, so each run only has a few minutes to search).
+# The bot remembers where it stopped and carries on from there next run,
+# so every search still gets its turn.
+# ---------------------------------------------------------------
+TIME_BUDGET_SECONDS = 170       # stop searching after this many seconds and save state
+SEARCH_SLEEP_SECONDS = 1.5      # pause between searches (raise it if Vinted starts blocking)
 
 # ---------------------------------------------------------------
 # LIVE PRICE CHECK
@@ -200,15 +268,41 @@ BRAND_WORDS = {
     "dickies": ["dickies", "dickie"],
     "ralph_lauren": ["ralph lauren", "ralph", "polo", "rrl", "double rl"],
     "mertra_tnf": ["mertra", "north face", "northface", "tnf"],
-    "shoes": ["new balance", "newbalance", "nike", "jordan", "air max", "air force",
-              "react", "huarache", "cortez", "vapormax", "vomero", "shox", "p-6000",
-              "presto", "blazer"],
+    "shoes": ["nike", "jordan", "air max", "air force", "air jordan", "dunk", "react",
+              "huarache", "cortez", "vapormax", "vomero", "shox", "p-6000", "presto", "blazer"],
+    "nb_shoes": ["new balance", "newbalance"],
+    "adidas_shoes": ["adidas", "samba", "gazelle", "spezial", "sl72", "sl 72", "campus", "predator"],
     "football": ["nike", "umbro", "adidas", "kappa"],
+    "stone_cp": ["stone island", "cp company", "c.p. company", "c.p company", "c p company", "cp comp"],
+    "consoles": ["nintendo", "game boy", "gameboy", "psp", "vita", "playstation", "xbox", "sony",
+                 "switch", "3ds", "2ds", "ds lite", "dsi", "ps4", "ps5", "ps3", "ps2", "microsoft"],
     "cameras": ["canon", "sony", "fuji", "fujifilm", "nikon", "olympus", "panasonic",
                 "pentax", "ricoh", "casio", "kodak", "minolta", "konica", "yashica",
                 "powershot", "ixus", "cybershot", "cyber-shot", "coolpix", "finepix",
                 "lumix", "mju", "stylus", "sure shot", "sureshot"],
     "patagonia": ["patagonia"],
+}
+
+# STRICT BRAND CHECK (shoe channels): the listing's brand field (or its title when the
+# brand is not shown) must contain an "allow" word, and NO "block" word may appear
+# anywhere in the title or brand. This stops other brands leaking into a shoe channel.
+_OTHER_SHOE_BRANDS = ["asics", "puma", "reebok", "converse", "vans", "fila", "saucony", "hoka",
+                      "salomon", "skechers", "mizuno", "diadora", "umbro", "under armour",
+                      "on running", "brooks", "karhu"]
+STRICT_BRAND = {
+    "shoes": {
+        "allow": ["nike", "jordan", "air max", "air force", "air jordan", "dunk", "vapormax",
+                  "huarache", "cortez", "blazer", "react", "vomero", "shox", "p-6000", "presto"],
+        "block": ["new balance", "newbalance", "adidas"] + _OTHER_SHOE_BRANDS,
+    },
+    "nb_shoes": {
+        "allow": ["new balance", "newbalance", "nb"],
+        "block": ["nike", "jordan", "adidas"] + _OTHER_SHOE_BRANDS,
+    },
+    "adidas_shoes": {
+        "allow": ["adidas", "samba", "gazelle", "spezial", "sl72", "sl 72", "campus", "predator"],
+        "block": ["nike", "jordan", "new balance", "newbalance"] + _OTHER_SHOE_BRANDS,
+    },
 }
 
 # ---------------------------------------------------------------
@@ -223,7 +317,7 @@ RED_FLAG_WORDS = [
     # shoes
     "separating", "separation", "unglued", "crumbling", "crumbles", "peeling",
     "worn out", "well worn", "very worn",
-    # cameras and general
+    # cameras, consoles and general
     "faulty", "spares", "repairs", "for parts", "not working", "doesnt work",
     "doesn't work", "wont turn on", "won't turn on", "cracked",
     "dead pixel", "dead pixels",
@@ -262,6 +356,20 @@ FOOTBALL_WORDS = [
 ]
 
 # ---------------------------------------------------------------
+# CONSOLES: a listing must look like HARDWARE (console / handheld / controller /
+# bundle), not a single game. Games are blocked unless the title also says
+# console / handheld / bundle / system.
+# ---------------------------------------------------------------
+CONSOLE_HARDWARE_WORDS = [
+    "console", "handheld", "hand held", "bundle", "controller", "controllers", "gamepad",
+    "joy-con", "joycon", "joy con", "dualshock", "dualsense", "slim", "lite", "oled", "xl",
+    "pro", "vita", "2ds", "dsi", "gba", "advance", "colour", "color", "pocket", "micro", "sp",
+    "psp go", "psp 1000", "psp 2000", "psp 3000", "digital edition", "disc edition",
+    "series s", "series x", "dmg", "system",
+]
+CONSOLE_GAME_WORDS = ["game", "cartridge", "cart", "disc", "disk"]
+
+# ---------------------------------------------------------------
 # CAMERAS: untested ones are allowed but priced lower
 # ---------------------------------------------------------------
 UNTESTED_WORDS = ["untested", "not tested", "unable to test", "cant test", "can't test"]
@@ -271,9 +379,10 @@ UNTESTED_RESELL_FACTOR = {"cameras": 0.7}
 # SIZES
 # ---------------------------------------------------------------
 TOPS = {"m", "medium", "l", "large", "xl"}
-FOOTBALL_SIZES = {"s", "small", "m", "medium", "l", "large", "xl"}
+FOOTBALL_SIZES = {"s", "small", "m", "medium", "l", "large", "xl"}   # also used for kind "sxl"
 BOTTOM_RANGE = (28, 38)
-SHOE_RANGE = (8, 11)            # UK sizes (EU sizes are converted automatically)
+SHOE_RANGE = (8, 11)            # Nike shoes: UK sizes (EU sizes are converted automatically)
+SHOE_RANGE_WIDE = (7, 12)       # NB + Adidas: UK men's 7 to 12 (half sizes allowed)
 
 # ---------------------------------------------------------------
 # JUNK / KIDS FILTERS
@@ -291,21 +400,25 @@ BANNED_PHRASES = [
 ]
 
 # Words from BANNED_WORDS that do NOT apply to one category
-# (camera listings often say "battery type", "SD card type" etc.)
+# (camera and console listings often say "battery type", "Type-C" etc.)
 BANNED_EXEMPT_BY_CHANNEL = {
     "cameras": ["type", "style", "styled"],
+    "consoles": ["type", "style", "styled"],
 }
 
 # Extra banned words for ONE category (checked in title + description)
+_SHOE_JUNK = [
+    "box only", "empty box", "empty shoebox", "one shoe", "single shoe",
+    "left shoe", "right shoe", "odd shoe", "whatsapp", "bank transfer", "paypal friends",
+]
 EXTRA_BANNED_BY_CHANNEL = {
     "ralph_lauren": [
         "faded",
         "chaps", "lauren ralph lauren", "lauren by ralph lauren",
     ],
-    "shoes": [
-        "box only", "empty box", "empty shoebox", "one shoe", "single shoe",
-        "left shoe", "right shoe", "odd shoe", "whatsapp", "bank transfer", "paypal friends",
-    ],
+    "shoes": _SHOE_JUNK,
+    "nb_shoes": _SHOE_JUNK,
+    "adidas_shoes": _SHOE_JUNK,
     "cameras": [
         "box only", "empty box", "dummy", "fake camera", "disposable", "cctv", "webcam",
         "action cam", "gopro", "whatsapp", "bank transfer", "paypal friends",
@@ -317,9 +430,25 @@ EXTRA_BANNED_BY_CHANNEL = {
     "patagonia": [
         "vest", "gilet", "beanie", "hat", "gloves", "t-shirt", "tee", "shorts",
     ],
+    "stone_cp": [
+        "repro", "reproduction", "replacement badge", "spare badge", "loose badge",
+        "badge only", "buttons only", "button only", "patch only", "whatsapp",
+        "bank transfer", "paypal friends",
+    ],
+    "consoles": [
+        "box only", "empty box", "cables only", "cable only", "charger only", "games only",
+        "game only", "case only", "clone", "emulator", "anbernic", "retroid", "miyoo",
+        "powkiddy", "retro handheld", "game stick", "gamestick", "arcade stick", "dummy",
+        "display only", "whatsapp", "bank transfer", "paypal friends",
+    ],
+    "vintage_tees": [
+        "reprint", "re-print", "reproduction", "repro", "primark", "h&m", "h and m", "asos",
+        "topman", "zara", "shein", "boohoo", "pull&bear", "pull and bear", "bershka",
+        "urban outfitters", "new look", "multipack", "pack of",
+    ],
 }
 
-# Banned words checked in the TITLE only (a basic polo or tee = no thanks)
+# Banned words checked in the TITLE only
 TITLE_EXCLUDE_BY_CHANNEL = {
     "ralph_lauren": [
         "polo shirt", "polo shirts", "t-shirt", "tshirt", "t shirt", "tee", "tees",
@@ -330,6 +459,8 @@ TITLE_EXCLUDE_BY_CHANNEL = {
         "poster", "scarf", "hat", "keyring", "mug", "programme", "program", "socks",
         "boots", "book", "magazine",
     ],
+    "nb_shoes": ["womens", "women's", "wmns", "ladies"],
+    "adidas_shoes": ["womens", "women's", "wmns", "ladies"],
 }
 
 KIDS_WORDS = [
@@ -337,13 +468,25 @@ KIDS_WORDS = [
     "youth", "junior", "juniors", "toddler", "baby", "infant",
     "gs", "ps", "td", "grade school", "preschool", "pre-school",
 ]
+# The kids filter is switched off for these (it would block "Game Boy" and "PS Vita")
+KIDS_FILTER_DISABLED = {"consoles"}
 
 # ---------------------------------------------------------------
 # ACCESSORY FILTER: blocks these when listed ON THEIR OWN (title only).
-# A camera sold WITH one ("with charger", "+ case") is fine. "case FOR Canon" is blocked.
+# Something sold WITH one ("with charger", "+ case") is fine. "case FOR Canon" is blocked.
 # ---------------------------------------------------------------
 ACCESSORY_WORDS_BY_CHANNEL = {
     "shoes": [
+        "laces", "shoe laces", "insoles", "insole", "shoe box", "shoebox", "shoe tree",
+        "shoe trees", "cleaner", "cleaning kit", "protector", "dust bag", "shoe bag",
+        "keyring", "keychain", "sticker", "stickers", "poster",
+    ],
+    "nb_shoes": [
+        "laces", "shoe laces", "insoles", "insole", "shoe box", "shoebox", "shoe tree",
+        "shoe trees", "cleaner", "cleaning kit", "protector", "dust bag", "shoe bag",
+        "keyring", "keychain", "sticker", "stickers", "poster",
+    ],
+    "adidas_shoes": [
         "laces", "shoe laces", "insoles", "insole", "shoe box", "shoebox", "shoe tree",
         "shoe trees", "cleaner", "cleaning kit", "protector", "dust bag", "shoe bag",
         "keyring", "keychain", "sticker", "stickers", "poster",
@@ -352,6 +495,11 @@ ACCESSORY_WORDS_BY_CHANNEL = {
         "case", "pouch", "bag", "strap", "lens", "lenses", "battery", "batteries",
         "charger", "cable", "lead", "sd card", "memory card", "cap", "hood", "tripod",
         "manual", "cover", "filter", "adapter", "screen protector", "usb",
+    ],
+    "consoles": [
+        "charger", "chargers", "cable", "cables", "lead", "case", "cases", "bag", "skin", "skins",
+        "stylus", "styluses", "screen protector", "faceplate", "shell", "carry case", "stand",
+        "grip", "dock only",
     ],
 }
 
@@ -364,6 +512,11 @@ CHECKLISTS = {
     "football": "Reps are everywhere: check the tag, stitched badge and sponsor font, era-correct kit details, ask for tag photos",
     "cameras": "Ask for a photo switched on. Check lens, screen, battery door and charger. Test before you list it",
     "patagonia": "Check the tag and STY code, zips and snaps, pilling under the arms, ask for tag photos",
+    "stone_cp": "Fakes are everywhere: check the compass badge, stitching, label font and tag, ask for tag and badge photos",
+    "consoles": "Ask for a video of it booting. Check screen, buttons, battery and charger, and watch for modded or clone units",
+    "vintage_tees": "Check single stitch on sleeve and hem, tag era (Screen Stars, Hanes, Anvil, Brockum) and copyright date. Reprints are common",
+    "nb_shoes": "Ask for sole and inside-tag photos. Check the style code, sole wear, midsole crumble and smell",
+    "adidas_shoes": "Fakes are rampant: check the tongue label, insole print, stitching and box label, ask for tag photos",
 }
 
 # ---------------------------------------------------------------
@@ -371,6 +524,10 @@ CHECKLISTS = {
 # (never lowers it). The most SPECIFIC matching word wins.
 # Prices are BRUTAL on purpose (well under real sold prices).
 # ---------------------------------------------------------------
+_BAND_WORDS = ["nirvana", "metallica", "pink floyd", "led zeppelin", "rolling stones", "wu tang",
+               "wu-tang", "tupac", "nine inch nails", "joy division", "the cure", "slayer",
+               "iron maiden", "ramones"]
+
 MODEL_TIERS = {
     "carhartt": [
         {"words": ["detroit"], "resell": 34},
@@ -380,31 +537,20 @@ MODEL_TIERS = {
         {"words": ["double knee"], "resell": 24},
     ],
     "dickies": [],
+    # Ralph Lauren: cut hard (a v-neck knit does not sell for GBP 70)
     "ralph_lauren": [
-        {"words": ["rugby"], "resell": 30},
-        {"words": ["harrington"], "resell": 40},
-        {"words": ["bear"], "resell": 30},
-        {"words": ["stadium", "snow beach"], "resell": 55},
-        {"words": ["purple label", "double rl", "rrl"], "resell": 70},
+        {"words": ["rugby"], "resell": 22},
+        {"words": ["harrington"], "resell": 30},
+        {"words": ["bear"], "resell": 25},
+        {"words": ["crest"], "resell": 34},
+        {"words": ["stadium", "snow beach"], "resell": 40},
+        {"words": ["purple label", "double rl", "rrl"], "resell": 45},
     ],
     "mertra_tnf": [
         {"words": ["heat reactive", "heat-reactive"], "resell": 75},
     ],
+    # Nike + Jordan only
     "shoes": [
-        # --- New Balance ---
-        {"words": ["9060"], "resell": 55},
-        {"words": ["2002r"], "resell": 55},
-        {"words": ["1906r"], "resell": 55},
-        {"words": ["550"], "resell": 42},
-        {"words": ["327"], "resell": 32},
-        {"words": ["530"], "resell": 30},
-        {"words": ["996"], "resell": 32},
-        {"words": ["998"], "resell": 60},
-        {"words": ["576"], "resell": 55},
-        {"words": ["990v3", "990 v3"], "resell": 85},
-        {"words": ["990v4", "990 v4"], "resell": 75},
-        {"words": ["991"], "resell": 65},
-        # --- Nike ---
         {"words": ["air force 1", "air force one", "af1"], "resell": 30},
         {"words": ["air max 90"], "resell": 38},
         {"words": ["air max 95"], "resell": 42},
@@ -426,6 +572,32 @@ MODEL_TIERS = {
         {"words": ["p-6000"], "resell": 38},
         {"words": ["blazer"], "resell": 28},
         {"words": ["presto"], "resell": 30},
+    ],
+    "nb_shoes": [
+        {"words": ["9060"], "resell": 55},
+        {"words": ["2002r"], "resell": 55},
+        {"words": ["1906r"], "resell": 55},
+        {"words": ["550"], "resell": 42},
+        {"words": ["327"], "resell": 32},
+        {"words": ["530"], "resell": 30},
+        {"words": ["996"], "resell": 32},
+        {"words": ["998"], "resell": 60},
+        {"words": ["576"], "resell": 55},
+        {"words": ["990v3", "990 v3"], "resell": 85},
+        {"words": ["990v4", "990 v4"], "resell": 75},
+        {"words": ["990v5", "990 v5", "990v6", "990 v6"], "resell": 70},
+        {"words": ["991"], "resell": 65},
+        {"words": ["992"], "resell": 70},
+        {"words": ["993"], "resell": 65},
+    ],
+    "adidas_shoes": [
+        {"words": ["samba"], "resell": 38},
+        {"words": ["handball spezial", "spezial"], "resell": 45},
+        {"words": ["gazelle"], "resell": 35},
+        {"words": ["sl72", "sl 72"], "resell": 38},
+        {"words": ["campus"], "resell": 35},
+        {"words": ["tobacco"], "resell": 40},
+        {"words": ["predator"], "resell": 35},
     ],
     # Cameras: BRUTAL. Family searches only alert when one of these models shows up.
     "cameras": [
@@ -467,6 +639,45 @@ MODEL_TIERS = {
         {"words": ["synchilla"], "resell": 36},
         {"words": ["better sweater"], "resell": 36},
     ],
+    "stone_cp": [
+        {"words": ["shadow project"], "resell": 80},
+        {"words": ["soft shell"], "resell": 75},
+        {"words": ["goggle"], "resell": 70},
+        {"words": ["ghost"], "resell": 55},
+    ],
+    "consoles": [
+        {"words": ["new 3ds xl"], "resell": 90},
+        {"words": ["3ds xl"], "resell": 70},
+        {"words": ["new 3ds"], "resell": 75},
+        {"words": ["2ds"], "resell": 45},
+        {"words": ["ds lite"], "resell": 40},
+        {"words": ["dsi"], "resell": 40},
+        {"words": ["game boy advance sp", "gba sp", "gameboy advance sp"], "resell": 60},
+        {"words": ["game boy advance", "gameboy advance", "gba"], "resell": 45},
+        {"words": ["game boy color", "gameboy color", "game boy colour", "gameboy colour"], "resell": 45},
+        {"words": ["game boy pocket", "gameboy pocket"], "resell": 40},
+        {"words": ["psp go"], "resell": 70},
+        {"words": ["psp 1000", "psp 2000", "psp 3000"], "resell": 40},
+        {"words": ["ps vita", "playstation vita"], "resell": 85},
+        {"words": ["switch oled", "oled"], "resell": 150},
+        {"words": ["switch lite"], "resell": 90},
+        {"words": ["xbox series x"], "resell": 250},
+        {"words": ["xbox series s", "series s"], "resell": 120},
+        {"words": ["ps5 digital", "playstation 5 digital"], "resell": 220},
+        {"words": ["ps5", "playstation 5"], "resell": 250},
+        {"words": ["ps4 pro", "playstation 4 pro"], "resell": 110},
+        {"words": ["ps4", "playstation 4"], "resell": 80},
+        {"words": ["xbox one x"], "resell": 100},
+        {"words": ["xbox one"], "resell": 60},
+        {"words": ["xbox 360"], "resell": 35},
+        {"words": ["ps3", "playstation 3"], "resell": 45},
+        {"words": ["ps2", "playstation 2"], "resell": 40},
+        {"words": ["dualsense", "pro controller"], "resell": 30},
+    ],
+    "vintage_tees": [
+        {"words": _BAND_WORDS, "resell": 60},
+        {"words": ["harley"], "resell": 28},
+    ],
 }
 
 # ---------------------------------------------------------------
@@ -481,10 +692,27 @@ RARE_WORDS = {
                      "polo bear", "hi tech", "rrl", "double rl", "purple label",
                      "polo sport", "polo country"],
     "mertra_tnf": ["heat reactive", "heat-reactive", "colour change", "color change"],
-    "shoes": ["made in usa", "made in england", "made in uk", "miusa", "miuk"],
+    "shoes": ["made in usa", "made in england", "made in uk"],
+    "nb_shoes": ["made in usa", "made in england", "made in uk", "miusa", "miuk"],
+    "adidas_shoes": ["made in germany", "west germany", "made in france", "made in yugoslavia"],
     "cameras": ["leica", "contax", "yashica", "mju ii", "stylus epic", "rollei", "minox"],
     "football": ["player issue", "match worn", "match issue", "matchworn"],
     "patagonia": ["made in usa", "usa made", "deep pile", "retro pile"],
+    "stone_cp": ["shadow project", "ghost", "tela stella", "raso gommato", "mussola",
+                 "ice jacket", "metropolis", "david tc", "nylon metal"],
+    "consoles": [],
+    "vintage_tees": _BAND_WORDS,
+}
+
+# ---------------------------------------------------------------
+# CONDITION PRE-FILTER (best effort): asks Vinted itself to only return
+# New with tags (6), New without tags (1) and Very good (2) for these categories.
+# If Vinted ignores it, the bot's own condition checks still apply. {} switches it off.
+# ---------------------------------------------------------------
+SEARCH_STATUS_IDS = {
+    "shoes": "6,1,2",
+    "nb_shoes": "6,1,2",
+    "adidas_shoes": "6,1,2",
 }
 
 
@@ -500,7 +728,8 @@ RARE_WORDS = {
 #   require_any=[..] listing must contain one of these words
 #   items=N          how many newest listings to check for this search
 #   postage=N        your postage cost for this item
-# size_kind: tops, bottoms, shoes, football, or None (no size filter, kids still blocked)
+# size_kind: tops, bottoms, shoes, shoes_wide, football, sxl, or None
+#            (None = no size filter, kids still blocked)
 # ---------------------------------------------------------------
 def _t(query, resell, channel, kind, max_buy=None, **extra):
     if max_buy is None:
@@ -511,10 +740,46 @@ def _t(query, resell, channel, kind, max_buy=None, **extra):
 
 
 def _shoe(query, resell, **extra):
-    """A shoe search: UK sizes 8 to 11, minimum buy 8 pounds."""
+    """A Nike/Jordan shoe search: UK sizes 8 to 11, minimum buy 8 pounds."""
     extra.setdefault("min_buy", 8)
     extra.setdefault("items", 20)
     return _t(query, resell, "shoes", "shoes", **extra)
+
+
+def _nb(query, resell, **extra):
+    """A New Balance search: UK men's 7 to 12, minimum buy 8 pounds."""
+    extra.setdefault("min_buy", 8)
+    extra.setdefault("items", 20)
+    return _t(query, resell, "nb_shoes", "shoes_wide", **extra)
+
+
+def _adi(query, resell, **extra):
+    """An Adidas search: UK men's 7 to 12, minimum buy 8 pounds."""
+    extra.setdefault("min_buy", 8)
+    extra.setdefault("items", 20)
+    return _t(query, resell, "adidas_shoes", "shoes_wide", **extra)
+
+
+def _stone(query, resell, **extra):
+    """Stone Island / C.P. Company: sizes S M L XL, minimum buy 15 pounds (fake guard)."""
+    extra.setdefault("min_buy", 15)
+    extra.setdefault("items", 20)
+    return _t(query, resell, "stone_cp", "sxl", **extra)
+
+
+def _console(query, resell, **extra):
+    """Consoles: hardware only, minimum buy 12 pounds (keeps cheap games out)."""
+    extra.setdefault("min_buy", 12)
+    extra.setdefault("items", 25)
+    return _t(query, resell, "consoles", None, **extra)
+
+
+def _tee(query, resell, **extra):
+    """Vintage tees: sizes S M L XL, must look vintage."""
+    extra.setdefault("min_buy", 6)
+    extra.setdefault("items", 25)
+    extra.setdefault("require_any", VINTAGE_TEE_WORDS)
+    return _t(query, resell, "vintage_tees", "sxl", **extra)
 
 
 # --- word lists used by searches ---
@@ -523,10 +788,11 @@ MERTRA_HOODIE_WORDS = ["hoodie", "hoody", "hooded"]
 MERTRA_WINDBREAKER_WORDS = ["windbreaker", "wind breaker", "wind jacket", "shell"]
 MERTRA_PUFFER_WORDS = ["puffer", "puffa", "puffy", "padded", "quilted"]
 
-# Ralph Lauren: only knits, quarter zips, rugby shirts and jackets (no basic polos / tees)
+# Ralph Lauren: knits, quarter zips, hoodies, rugby shirts and jackets (no basic polos / tees)
 RL_TYPE_WORDS = [
     "knit", "knitted", "cable", "jumper", "sweater", "pullover", "cardigan",
     "quarter zip", "quarter-zip", "1/4 zip", "half zip", "half-zip", "zip neck",
+    "hoodie", "hoody", "hooded", "sweatshirt", "crewneck",
     "rugby", "jacket", "harrington", "coat", "bomber",
 ]
 
@@ -538,6 +804,12 @@ CAMERA_WORDS = [
 
 PATAGONIA_WORDS = [
     "fleece", "synchilla", "snap-t", "snap t", "better sweater", "retro-x", "retro x", "retro pile",
+]
+
+# Vintage tees: the listing must show some vintage proof (excludes modern reprints)
+VINTAGE_TEE_WORDS = [
+    "single stitch", "vintage", "90s", "80s", "1990s", "1980s", "y2k", "00s", "retro",
+    "made in usa", "usa made", "brockum", "giant", "winterland", "tour", "concert",
 ]
 
 
@@ -595,27 +867,30 @@ TARGETS = [
     _t("dickies jeans", 14, "dickies", "bottoms", alert_under=7, no_modern=True),
     _t("dickies carpenter jeans", 14, "dickies", "bottoms", alert_under=7, no_modern=True),
 
-    # ----- [RL] RALPH LAUREN: knits, quarter zips, rugby, jackets, rare tags -----
-    _rl("ralph lauren knit", 18),
-    _rl("ralph lauren cable knit jumper", 18),
-    _rl("ralph lauren fair isle jumper", 28),
-    _rl("ralph lauren aran jumper", 25),
-    _rl("ralph lauren bear jumper", 30),
-    _rl("ralph lauren cardigan", 20),
-    _rl("ralph lauren quarter zip", 20),
-    _rl("ralph lauren half zip jumper", 20),
-    _rl("ralph lauren rugby shirt", 26),
-    _rl("ralph lauren harrington jacket", 36, max_buy=18),
-    _rl("ralph lauren jacket", 28),
-    _rl("ralph lauren varsity jacket", 30),
-    _rl("ralph lauren stadium jacket", 55),
-    _rl("ralph lauren snow beach", 55),
-    _rl("polo sport jacket", 30),
-    _rl("polo sport knit", 24),
-    _rl("polo country", 28),
-    _rl("ralph lauren rrl", 65),
-    _rl("ralph lauren double rl", 65),
-    _rl("ralph lauren purple label", 70),
+    # ----- [RL] RALPH LAUREN: knits, quarter zips, crest hoodies, rugby, jackets, rare tags -----
+    _rl("ralph lauren knit", 14),
+    _rl("ralph lauren cable knit jumper", 15),
+    _rl("ralph lauren fair isle jumper", 22),
+    _rl("ralph lauren aran jumper", 20),
+    _rl("ralph lauren bear jumper", 25),
+    _rl("ralph lauren cardigan", 15),
+    _rl("ralph lauren quarter zip", 16),
+    _rl("ralph lauren half zip jumper", 16),
+    _rl("ralph lauren crest hoodie", 34),
+    _rl("polo ralph lauren hoodie", 22),
+    _rl("ralph lauren crest sweatshirt", 22),
+    _rl("ralph lauren rugby shirt", 22),
+    _rl("ralph lauren harrington jacket", 30, max_buy=15),
+    _rl("ralph lauren jacket", 24),
+    _rl("ralph lauren varsity jacket", 25),
+    _rl("ralph lauren stadium jacket", 40),
+    _rl("ralph lauren snow beach", 40),
+    _rl("polo sport jacket", 24),
+    _rl("polo sport knit", 18),
+    _rl("polo country", 22),
+    _rl("ralph lauren rrl", 45),
+    _rl("ralph lauren double rl", 45),
+    _rl("ralph lauren purple label", 45),
 
     # ----- THE NORTH FACE: PUFFERS ONLY (goes to the mertra channel) -----
     _t("north face puffer jacket", 32, "mertra_tnf", "tops", alert_under=16, require_any=NF_PUFFER_WORDS),
@@ -715,30 +990,71 @@ TARGETS = [
     _pat("patagonia vintage fleece", 36),
     _pat("patagonia fleece", 30, items=30),
 
+    # ----- [STONE/CP] Stone Island + C.P. Company (S M L XL, adults only) -----
+    _stone("stone island", 45, items=30),
+    _stone("stone island jumper", 50),
+    _stone("stone island jacket", 70),
+    _stone("stone island hoodie", 55),
+    _stone("stone island sweatshirt", 55),
+    _stone("stone island overshirt", 65),
+    _stone("stone island polo", 35),
+    _stone("stone island t shirt", 30),
+    _stone("cp company", 40, items=30),
+    _stone("c.p. company", 40, items=30),
+    _stone("cp company sweatshirt", 45),
+    _stone("cp company jumper", 40),
+    _stone("cp company jacket", 60),
+    _stone("cp company goggle jacket", 70),
+    _stone("cp company overshirt", 55),
+
+    # ----- [CONSOLE] consoles, handhelds, controllers and bundles -----
+    _console("nintendo ds lite", 40),
+    _console("nintendo ds", 30, items=30),
+    _console("nintendo 3ds", 65, items=30),
+    _console("nintendo 3ds xl", 70),
+    _console("nintendo 2ds", 45),
+    _console("game boy", 40, items=30),
+    _console("gameboy", 40, items=30),
+    _console("game boy color", 45),
+    _console("game boy advance", 45),
+    _console("game boy advance sp", 60),
+    _console("psp", 40, items=30),
+    _console("psp go", 70),
+    _console("ps vita", 85),
+    _console("playstation vita", 85),
+    _console("nintendo switch", 120, items=30),
+    _console("nintendo switch lite", 90),
+    _console("nintendo switch oled", 150),
+    _console("playstation 4", 80, items=30),
+    _console("playstation 4 pro", 110),
+    _console("playstation 5", 250),
+    _console("playstation 3", 45),
+    _console("playstation 2", 40),
+    _console("playstation", 40, items=30),
+    _console("xbox one", 60),
+    _console("xbox 360", 35),
+    _console("xbox series s", 120),
+    _console("xbox series x", 250),
+    _console("xbox", 35, items=30),
+    _console("console bundle", 50, items=30),
+    _console("dualsense controller", 30),
+    _console("switch pro controller", 30),
+
+    # ----- [VINTAGE TEE] single stitch, band and tour tees, Harley, Giant, Brockum -----
+    _tee("single stitch", 25, items=30),
+    _tee("vintage graphic tee", 22, items=30),
+    _tee("harley davidson t-shirt", 28),
+    _tee("harley davidson tee", 28),
+    _tee("90s band tee", 35),
+    _tee("vintage tour tee", 35),
+    _tee("giant tee", 28),
+    _tee("brockum", 40),
+
     # ===============================================================
-    # SHOES: New Balance and Nike, well-known pairs. UK sizes 8 to 11.
-    # The model is recognised in the title by MODEL_TIERS and can raise the
-    # search's starting resell price.
+    # SHOES. Each channel only shows NEW, LIKE NEW or VERY GOOD pairs.
     # ===============================================================
 
-    # --- New Balance ---
-    _shoe("new balance 9060", 55),
-    _shoe("new balance 2002r", 55),
-    _shoe("new balance 1906r", 55),
-    _shoe("new balance 550", 42),
-    _shoe("new balance 327", 32),
-    _shoe("new balance 530", 30),
-    _shoe("new balance 996", 32),
-    _shoe("new balance 998", 60),
-    _shoe("new balance 576", 55),
-    _shoe("new balance 990v3", 85),
-    _shoe("new balance 990v4", 75),
-    _shoe("new balance 991", 65),
-    _shoe("new balance made in usa", 28, items=30),
-    _shoe("new balance made in england", 28, items=30),
-    _shoe("new balance trainers", 28, items=30),
-
-    # --- Nike ---
+    # --- [NIKE] Nike + Jordan ONLY. UK sizes 8 to 11 ---
     _shoe("nike air force 1", 30),
     _shoe("nike air max 90", 38),
     _shoe("nike air max 95", 42),
@@ -762,6 +1078,36 @@ TARGETS = [
     _shoe("nike air presto", 30),
     _shoe("nike react", 28, items=30),
     _shoe("nike air max", 28, items=30),
+
+    # --- [NB] New Balance. UK men's 7 to 12 ---
+    _nb("new balance 990", 60),
+    _nb("new balance 990v3", 85),
+    _nb("new balance 990v4", 75),
+    _nb("new balance 991", 65),
+    _nb("new balance 992", 70),
+    _nb("new balance 993", 65),
+    _nb("new balance 2002r", 55),
+    _nb("new balance 1906r", 55),
+    _nb("new balance 550", 42),
+    _nb("new balance 9060", 55),
+    _nb("new balance 327", 32),
+    _nb("new balance 530", 30),
+    _nb("new balance 996", 32),
+    _nb("new balance 998", 60),
+    _nb("new balance 576", 55),
+    _nb("new balance made in usa", 28, items=30),
+    _nb("new balance made in england", 28, items=30),
+    _nb("new balance trainers", 28, items=30),
+
+    # --- [ADIDAS] UK men's 7 to 12 ---
+    _adi("adidas samba", 38),
+    _adi("adidas spezial", 45),
+    _adi("adidas handball spezial", 45),
+    _adi("adidas gazelle", 35),
+    _adi("adidas sl72", 38),
+    _adi("adidas campus 00s", 35),
+    _adi("adidas tobacco", 40),
+    _adi("adidas predator", 35),
 ]
 
 # ---------------------------------------------------------------
@@ -776,7 +1122,7 @@ MISSPELL_PLAN = [
     ("dickies", ["dickie", "dickeys"],
      [("jacket", "tops", 27)]),
     ("ralph_lauren", ["ralf lauren", "ralph laren", "ralph lauran"],
-     [("jumper", "tops", 18, {"require_any": RL_TYPE_WORDS})]),
+     [("jumper", "tops", 14, {"require_any": RL_TYPE_WORDS})]),
     ("patagonia", ["patagonai", "patagona", "patogonia"],
      [("fleece", "tops", 36, {"min_buy": 8, "require_any": PATAGONIA_WORDS})]),
     ("cameras", ["cannon"],
