@@ -222,7 +222,7 @@ ALERTED_RELIST_RETENTION_DAYS = 60
 # The bot remembers where it stopped and carries on from there next run,
 # so every search still gets its turn.
 # ---------------------------------------------------------------
-TIME_BUDGET_SECONDS = 170       # stop searching after this many seconds and save state
+TIME_BUDGET_SECONDS = 480       # stop searching after this many seconds and save state
 SEARCH_SLEEP_SECONDS = 1.5      # pause between searches (raise it if Vinted starts blocking)
 
 # ---------------------------------------------------------------
