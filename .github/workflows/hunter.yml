@@ -32,7 +32,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run bot
-        timeout-minutes: 8
+        timeout-minutes: 12
         env:
           DISCORD_WEBHOOK_CARHARTT: ${{ secrets.DISCORD_WEBHOOK_CARHARTT }}
           DISCORD_WEBHOOK_RALPHLAUREN: ${{ secrets.DISCORD_WEBHOOK_RALPHLAUREN }}
