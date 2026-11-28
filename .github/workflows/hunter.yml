@@ -2,10 +2,7 @@ name: Deal Hunter Workflow
 
 on:
   schedule:
-    # GitHub cron is always UTC. main.py checks the real UK time (GMT/BST safe) and
-    # exits outside your windows, so these two lines are deliberately a little wide:
-    - cron: '0 4-22 * * *'      # hourly, all active hours (UK 05:00-22:59)
-    - cron: '30 17-20 * * *'    # extra half-hour runs (kept only at UK 18:30, 19:30, 20:30)
+    - cron: '*/10 * * * *'      # every 5 minutes, 24/7 (GitHub's fastest allowed interval)
   workflow_dispatch:
 
 permissions:
@@ -18,7 +15,7 @@ concurrency:
 jobs:
   run-hunter:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 12
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,6 +24,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
 
       - name: Install dependencies
         run: |
@@ -34,9 +32,8 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run bot
-        timeout-minutes: 22
+        timeout-minutes: 8
         env:
-          CRON_SCHEDULE: ${{ github.event.schedule }}
           DISCORD_WEBHOOK_CARHARTT: ${{ secrets.DISCORD_WEBHOOK_CARHARTT }}
           DISCORD_WEBHOOK_RALPHLAUREN: ${{ secrets.DISCORD_WEBHOOK_RALPHLAUREN }}
           DISCORD_WEBHOOK_FOOTBALLSHIRTS: ${{ secrets.DISCORD_WEBHOOK_FOOTBALLSHIRTS }}
@@ -44,6 +41,11 @@ jobs:
           DISCORD_WEBHOOK_PATAGONIA: ${{ secrets.DISCORD_WEBHOOK_PATAGONIA }}
           DISCORD_WEBHOOK_NIKESHOES: ${{ secrets.DISCORD_WEBHOOK_NIKESHOES }}
           DISCORD_WEBHOOK_MERTRA: ${{ secrets.DISCORD_WEBHOOK_MERTRA }}
+          DISCORD_WEBHOOK_STONECP: ${{ secrets.DISCORD_WEBHOOK_STONECP }}
+          DISCORD_WEBHOOK_CONSOLES: ${{ secrets.DISCORD_WEBHOOK_CONSOLES }}
+          DISCORD_WEBHOOK_VINTAGETEES: ${{ secrets.DISCORD_WEBHOOK_VINTAGETEES }}
+          DISCORD_WEBHOOK_NBSHOES: ${{ secrets.DISCORD_WEBHOOK_NBSHOES }}
+          DISCORD_WEBHOOK_ADIDASSHOES: ${{ secrets.DISCORD_WEBHOOK_ADIDASSHOES }}
         run: python main.py
 
       - name: Save bot state
@@ -58,4 +60,5 @@ jobs:
             git commit -m "update bot state"
             git pull --rebase
             git push
+          fi
           fi
