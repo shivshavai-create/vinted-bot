@@ -21,6 +21,7 @@ WEBHOOK_SECRETS = {
 
 # Every search belongs to a CATEGORY. The category decides the rules, tag, colour,
 # bot name and which destination (channel) the alert goes to.
+# (the "mertra_tnf" category now holds MERTRA ONLY - no North Face)
 CATEGORY_DESTINATION = {
     "carhartt": "carhartt",
     "dickies": "carhartt",
@@ -103,13 +104,6 @@ CATEGORY_BOT_NAME = {
     "nb_shoes": "Grey Day Sniper \U0001F45F",
     "adidas_shoes": "Three Stripes Hunter \U0001F45F",
 }
-CATEGORY_ICON = {
-    "carhartt": "\U0001F9E5", "dickies": "\U0001F9E5", "ralph_lauren": "\U0001F3C7",
-    "football": "\u26BD", "cameras": "\U0001F4F7", "patagonia": "\U0001F9F6",
-    "shoes": "\U0001F45F", "mertra_tnf": "\U0001F4E1", "stone_cp": "\U0001F9ED",
-    "consoles": "\U0001F3AE", "vintage_tees": "\U0001F455", "nb_shoes": "\U0001F45F",
-    "adidas_shoes": "\U0001F45F",
-}
 BUNDLE_BOT_NAME = "Wardrobe Watch \U0001F4E6"
 DEFAULT_BOT_NAME = "Deal Hunter"
 
@@ -120,16 +114,8 @@ CATEGORY_AVATAR = {}
 # role, Copy Role ID). e.g. {"cameras": "123456789012345678"}
 ROLE_PING_IDS = {}
 
-# Profit tier shown in the description: (profit at asking price, label). Highest first.
-PROFIT_TIERS = [
-    (40.0, "\U0001F48E JACKPOT"),
-    (20.0, "\U0001F525 GREAT"),
-    (8.0, "\U0001F7E2 SOLID"),
-    (-9999.0, "\U0001F3AF SNIPE"),
-]
-
 # ---------------------------------------------------------------
-# BUNDLES (same seller, 2+ matching items in one run = ONE gold embed)
+# BUNDLES (same seller, 2+ matching items found by the SAME search = ONE gold embed)
 # The bundle is posted to every channel one of its items belongs to.
 # BUNDLE_ALSO_POST_TO: {"channel it contains": "extra channel to post it to"}
 # ---------------------------------------------------------------
@@ -151,7 +137,6 @@ PING_TEXT = "@here \U0001F6A8 Mertra bargain!"
 # AND the net profit (after fees + postage) is at least MIN_PROFIT.
 # INSTANT_BARGAIN_BY_CHANNEL = {category: (min_discount, min_profit)} overrides the
 # defaults. Cheap-ticket categories get a lower profit floor so they are not silent.
-# Set INSTANT_BARGAIN_BY_CHANNEL = {} for a flat 40% / GBP 15 everywhere.
 # ---------------------------------------------------------------
 INSTANT_BARGAIN_ENABLED = True
 INSTANT_BARGAIN_MIN_DISCOUNT = 0.40
@@ -159,14 +144,27 @@ INSTANT_BARGAIN_MIN_PROFIT = 15.0
 INSTANT_BARGAIN_BY_CHANNEL = {
     "carhartt": (0.40, 10.0),
     "dickies": (0.40, 8.0),
-    "ralph_lauren": (0.40, 8.0),
+    "ralph_lauren": (0.30, 5.0),     # loosened: more RL alerts
     "mertra_tnf": (0.40, 8.0),
-    "football": (0.40, 8.0),
+    "football": (0.30, 5.0),         # loosened: more football alerts
     "cameras": (0.40, 10.0),
     "patagonia": (0.40, 10.0),
     "vintage_tees": (0.40, 10.0),
     "consoles": (0.40, 12.0),
 }
+
+# ---------------------------------------------------------------
+# PRICE-DROP TRACKER
+# The bot remembers the price of listings it nearly alerted on (and ones it alerted on).
+# When the price falls, the alert says "PRICE DROP: was X, now Y".
+# An item that was ALREADY alerted is only sent again if its price fell by REALERT_PCT or more.
+# ---------------------------------------------------------------
+PRICE_DROP_ENABLED = True
+PRICE_DROP_LABEL_PCT = 0.10         # show the "price drop" line when the price fell 10%+
+PRICE_DROP_REALERT_PCT = 0.20       # re-alert an already-alerted item when it falls 20%+
+PRICE_WATCH_MAX_RATIO = 2.0         # only watch listings priced up to 2x my max buy
+PRICE_WATCH_DAYS = 21
+PRICE_WATCH_MAX_ENTRIES = 5000
 
 # ---------------------------------------------------------------
 # MONEY RULES
@@ -179,13 +177,13 @@ POSTAGE_COST = 2.50
 
 # Rules for one category
 ROI_BY_CHANNEL = {
-    "shoes": 0.6, "cameras": 0.6, "football": 0.8, "patagonia": 0.8,
-    "ralph_lauren": 0.7, "stone_cp": 0.8, "consoles": 0.6, "vintage_tees": 1.0,
+    "shoes": 0.6, "cameras": 0.6, "football": 0.5, "patagonia": 0.8,
+    "ralph_lauren": 0.5, "stone_cp": 0.8, "consoles": 0.6, "vintage_tees": 1.0,
     "nb_shoes": 0.6, "adidas_shoes": 0.6,
 }
 MIN_PROFIT_BY_CHANNEL = {
-    "shoes": 12.0, "cameras": 10.0, "football": 7.0, "patagonia": 8.0,
-    "stone_cp": 12.0, "consoles": 12.0, "vintage_tees": 10.0,
+    "shoes": 12.0, "cameras": 10.0, "football": 5.0, "patagonia": 8.0,
+    "ralph_lauren": 5.0, "stone_cp": 12.0, "consoles": 12.0, "vintage_tees": 10.0,
     "nb_shoes": 12.0, "adidas_shoes": 12.0,
 }
 POSTAGE_BY_CHANNEL = {
@@ -200,14 +198,15 @@ RARE_MAX_BUY_MULTIPLIER = 1.3   # allowed to pay 30 percent more for rare finds
 
 # ---------------------------------------------------------------
 # ALERT LIMITS PER RUN (a bundle counts as ONE message)
+# Anything held back by a limit is NOT lost: it is picked up again on the next run.
 # ---------------------------------------------------------------
 ITEMS_PER_SEARCH = 12           # a search can override this with items=N
-MAX_ALERTS_PER_RUN = 25
-MAX_ALERTS_PER_CHANNEL = 3      # per category
+MAX_ALERTS_PER_RUN = 60
+MAX_ALERTS_PER_CHANNEL = 8      # per category
 MAX_ALERTS_BY_CHANNEL = {
-    "mertra_tnf": 5, "shoes": 5, "cameras": 5, "football": 5,
-    "patagonia": 4, "ralph_lauren": 4, "stone_cp": 4, "consoles": 5,
-    "vintage_tees": 4, "nb_shoes": 5, "adidas_shoes": 5,
+    "mertra_tnf": 8, "shoes": 8, "cameras": 8, "football": 12,
+    "patagonia": 6, "ralph_lauren": 12, "stone_cp": 8, "consoles": 8,
+    "vintage_tees": 8, "nb_shoes": 8, "adidas_shoes": 8,
 }
 
 # ---------------------------------------------------------------
@@ -218,27 +217,18 @@ ALERTED_ID_RETENTION_DAYS = 180
 ALERTED_RELIST_RETENTION_DAYS = 60
 
 # ---------------------------------------------------------------
-# SPEED (runs every 5 minutes, so each run only has a few minutes to search).
-# The bot remembers where it stopped and carries on from there next run,
-# so every search still gets its turn.
+# SPEED. No time budget: every run goes through EVERY search.
+# Searches run in parallel (SEARCH_WORKERS at a time) and every deal is sent to Discord
+# as soon as its search finishes. Set SEARCH_WORKERS = 1 if Vinted starts blocking you.
 # ---------------------------------------------------------------
-TIME_BUDGET_SECONDS = 170       # stop searching after this many seconds and save state
-VERIFY_EXTRA_SECONDS = 150      # extra time allowed to read full listings and send alerts
-SEARCH_SLEEP_SECONDS = 1.5      # pause between searches (raise it if Vinted starts blocking)
+SEARCH_WORKERS = 2
+SEARCH_SLEEP_SECONDS = 1.5      # pause after each search (per worker)
 
 # ---------------------------------------------------------------
 # LIVE PRICE CHECK
 # ---------------------------------------------------------------
 MARKET_MIN_LISTINGS = 5
 MARKET_UNDERPRICED_RATIO = 0.6
-
-# ---------------------------------------------------------------
-# OFFER SUGGESTION
-# ---------------------------------------------------------------
-OFFER_ENABLED = True
-OFFER_PERCENT = 0.80
-OFFER_MIN_PRICE = 6.0
-OFFER_MESSAGE = "Hi! Would you take {offer} for this? Happy to pay today."
 
 
 def max_buy_for(resell, channel, postage=None):
@@ -268,7 +258,7 @@ BRAND_WORDS = {
     "carhartt": ["carhartt", "carhart"],
     "dickies": ["dickies", "dickie"],
     "ralph_lauren": ["ralph lauren", "ralph", "polo", "rrl", "double rl"],
-    "mertra_tnf": ["mertra", "north face", "northface", "tnf"],
+    "mertra_tnf": ["mertra"],
     "shoes": ["nike", "jordan", "air max", "air force", "air jordan", "dunk", "react",
               "huarache", "cortez", "vapormax", "vomero", "shox", "p-6000", "presto", "blazer"],
     "nb_shoes": ["new balance", "newbalance"],
@@ -362,10 +352,6 @@ FOOTBALL_WORDS = [
 #   controller -> priced as a CONTROLLER (CONTROLLER_RESELL) and only sent when it is
 #                 super cheap (CONTROLLER_MAX_PRICE or less)
 #   game       -> dropped
-# A listing counts as a console when its title has a console signal (below) and does not
-# look like a single game. Games are spotted by "game"/"cartridge"/"PEGI" or a well-known
-# game title, unless the title also says console / bundle / system / handheld or a storage
-# size (500GB, 1TB ...).
 # ---------------------------------------------------------------
 CONSOLE_STRONG_WORDS = [
     "console", "handheld", "hand held", "bundle", "system", "dock",
@@ -481,6 +467,8 @@ EXTRA_BANNED_BY_CHANNEL = {
         "faded",
         "chaps", "lauren ralph lauren", "lauren by ralph lauren",
     ],
+    # Mertra channel = Mertra ONLY: anything that mentions North Face is dropped
+    "mertra_tnf": ["north face", "northface", "tnf"],
     "shoes": _SHOE_JUNK,
     "nb_shoes": _SHOE_JUNK,
     "adidas_shoes": _SHOE_JUNK,
@@ -570,26 +558,10 @@ ACCESSORY_WORDS_BY_CHANNEL = {
     ],
 }
 
-CHECKLISTS = {
-    "carhartt": "Check back patch and pocket tag, zip brand (YKK/Ideal), wash tag and stitching",
-    "dickies": "Check logo quality, wash tag, stitching, hardware and zip",
-    "ralph_lauren": "Check pony stitching and tag, RN number / care tag, vintage label era",
-    "mertra_tnf": "Fakes exist for both brands: check logo stitching, YKK zips, labels and RN/fill tags, ask for tag photos",
-    "shoes": "Ask for sole and inside-tag photos. Check sole wear and separation, smell, and match the style code on the tongue tag",
-    "football": "Reps are everywhere: check the tag, stitched badge and sponsor font, era-correct kit details, ask for tag photos",
-    "cameras": "Ask for a photo switched on. Check lens, screen, battery door and charger. Test before you list it",
-    "patagonia": "Check the tag and STY code, zips and snaps, pilling under the arms, ask for tag photos",
-    "stone_cp": "Fakes are everywhere: check the compass badge, stitching, label font and tag, ask for tag and badge photos",
-    "consoles": "Ask for a video of it booting. Check screen, buttons, battery and charger, and watch for modded or clone units",
-    "vintage_tees": "Check single stitch on sleeve and hem, the tag era (Screen Stars, Hanes, Anvil, Brockum) and the copyright date. Reprints are common",
-    "nb_shoes": "Ask for sole and inside-tag photos. Check the style code, sole wear, midsole crumble and smell",
-    "adidas_shoes": "Fakes are rampant: check the tongue label, insole print, stitching and box label, ask for tag photos",
-}
-
 # ---------------------------------------------------------------
 # MODEL TIERS: a model word in the title can RAISE the resell price
 # (never lowers it). The most SPECIFIC matching word wins.
-# Prices are BRUTAL on purpose (well under real sold prices).
+# Prices are brutal on purpose (well under real sold prices).
 # ---------------------------------------------------------------
 _TOP_BANDS = ["nirvana", "joy division", "wu tang", "wu-tang", "tupac", "2pac", "biggie", "notorious big"]
 
@@ -602,14 +574,13 @@ MODEL_TIERS = {
         {"words": ["double knee"], "resell": 24},
     ],
     "dickies": [],
-    # Ralph Lauren: cut hard (a v-neck knit does not sell for GBP 70)
     "ralph_lauren": [
-        {"words": ["rugby"], "resell": 22},
-        {"words": ["harrington"], "resell": 30},
-        {"words": ["bear"], "resell": 25},
+        {"words": ["rugby"], "resell": 25},
+        {"words": ["harrington"], "resell": 32},
+        {"words": ["bear"], "resell": 28},
         {"words": ["crest"], "resell": 34},
-        {"words": ["stadium", "snow beach"], "resell": 40},
-        {"words": ["purple label", "double rl", "rrl"], "resell": 45},
+        {"words": ["stadium", "snow beach"], "resell": 45},
+        {"words": ["purple label", "double rl", "rrl"], "resell": 50},
     ],
     "mertra_tnf": [
         {"words": ["heat reactive", "heat-reactive"], "resell": 75},
@@ -664,7 +635,7 @@ MODEL_TIERS = {
         {"words": ["tobacco"], "resell": 40},
         {"words": ["predator"], "resell": 35},
     ],
-    # Cameras: BRUTAL. Family searches only alert when one of these models shows up.
+    # Cameras: brutal. Family searches only alert when one of these models shows up.
     "cameras": [
         {"words": ["ixus 70", "ixus70", "ixus 80", "ixus80"], "resell": 35},
         {"words": ["ixus 75", "ixus 85", "ixus 90", "ixus 95"], "resell": 30},
@@ -849,7 +820,6 @@ def _tee(query, resell, **extra):
 
 
 # --- word lists used by searches ---
-NF_PUFFER_WORDS = ["puffer", "puffa", "puffy", "nuptse", "down", "padded", "quilted"]
 MERTRA_HOODIE_WORDS = ["hoodie", "hoody", "hooded"]
 MERTRA_WINDBREAKER_WORDS = ["windbreaker", "wind breaker", "wind jacket", "shell"]
 MERTRA_PUFFER_WORDS = ["puffer", "puffa", "puffy", "padded", "quilted"]
@@ -874,6 +844,7 @@ PATAGONIA_WORDS = [
 
 
 def _rl(query, resell, **extra):
+    extra.setdefault("items", 20)
     extra.setdefault("require_any", RL_TYPE_WORDS)
     return _t(query, resell, "ralph_lauren", "tops", **extra)
 
@@ -928,36 +899,37 @@ TARGETS = [
     _t("dickies carpenter jeans", 14, "dickies", "bottoms", alert_under=7, no_modern=True),
 
     # ----- [RL] RALPH LAUREN: knits, quarter zips, crest hoodies, rugby, jackets, rare tags -----
-    _rl("ralph lauren knit", 14),
-    _rl("ralph lauren cable knit jumper", 15),
-    _rl("ralph lauren fair isle jumper", 22),
-    _rl("ralph lauren aran jumper", 20),
-    _rl("ralph lauren bear jumper", 25),
-    _rl("ralph lauren cardigan", 15),
-    _rl("ralph lauren quarter zip", 16),
-    _rl("ralph lauren half zip jumper", 16),
+    _rl("ralph lauren knit", 18),
+    _rl("ralph lauren cable knit jumper", 20),
+    _rl("ralph lauren fair isle jumper", 25),
+    _rl("ralph lauren aran jumper", 22),
+    _rl("ralph lauren bear jumper", 28),
+    _rl("ralph lauren cardigan", 18),
+    _rl("ralph lauren quarter zip", 20),
+    _rl("ralph lauren half zip jumper", 20),
+    _rl("ralph lauren half zip", 20),
+    _rl("ralph lauren pullover", 20),
+    _rl("ralph lauren crest jumper", 22),
     _rl("ralph lauren crest hoodie", 34),
-    _rl("polo ralph lauren hoodie", 22),
-    _rl("ralph lauren crest sweatshirt", 22),
-    _rl("ralph lauren rugby shirt", 22),
-    _rl("ralph lauren harrington jacket", 30, max_buy=15),
-    _rl("ralph lauren jacket", 24),
-    _rl("ralph lauren varsity jacket", 25),
-    _rl("ralph lauren stadium jacket", 40),
-    _rl("ralph lauren snow beach", 40),
-    _rl("polo sport jacket", 24),
-    _rl("polo sport knit", 18),
-    _rl("polo country", 22),
-    _rl("ralph lauren rrl", 45),
-    _rl("ralph lauren double rl", 45),
-    _rl("ralph lauren purple label", 45),
+    _rl("ralph lauren hoodie", 26),
+    _rl("polo ralph lauren hoodie", 26),
+    _rl("ralph lauren crest sweatshirt", 25),
+    _rl("ralph lauren sweatshirt", 22),
+    _rl("polo bear sweatshirt", 28),
+    _rl("ralph lauren rugby shirt", 25),
+    _rl("ralph lauren harrington jacket", 32, max_buy=18),
+    _rl("ralph lauren jacket", 28),
+    _rl("ralph lauren varsity jacket", 28),
+    _rl("ralph lauren stadium jacket", 45),
+    _rl("ralph lauren snow beach", 45),
+    _rl("polo sport jacket", 26),
+    _rl("polo sport knit", 20),
+    _rl("polo country", 24),
+    _rl("ralph lauren rrl", 50),
+    _rl("ralph lauren double rl", 50),
+    _rl("ralph lauren purple label", 50),
 
-    # ----- THE NORTH FACE: PUFFERS ONLY (goes to the mertra channel) -----
-    _t("north face puffer jacket", 32, "mertra_tnf", "tops", alert_under=16, require_any=NF_PUFFER_WORDS),
-    _t("north face nuptse", 32, "mertra_tnf", "tops", alert_under=16, require_any=NF_PUFFER_WORDS),
-    _t("north face down jacket", 32, "mertra_tnf", "tops", alert_under=16, require_any=NF_PUFFER_WORDS),
-
-    # ----- MERTRA: hoodies, windbreakers, puffers (all sizes, kids blocked) -----
+    # ----- MERTRA ONLY: hoodies, windbreakers, puffers (all sizes, kids blocked) -----
     # ping_under = a single bargain at or under this price pings @here
     _t("mertra hoodie", 25, "mertra_tnf", None, alert_under=15, items=30, require_any=MERTRA_HOODIE_WORDS),
     _t("mertra windbreaker", 40, "mertra_tnf", None, alert_under=28, ping_under=25, items=30,
@@ -971,8 +943,11 @@ TARGETS = [
 
     # ----- [FOOTBALL] vintage shirts, S M L XL, 90s/00s Nike Umbro Adidas Kappa -----
     _foot("vintage football shirt", 28),
+    _foot("football shirt vintage mens", 28, items=30),
     _foot("90s football shirt", 28),
+    _foot("90s football jersey", 28),
     _foot("00s football shirt", 28),
+    _foot("football shirt 2000s", 28),
     _foot("retro football shirt", 26),
     _foot("umbro football shirt", 28),
     _foot("umbro 90s shirt", 28),
@@ -990,6 +965,7 @@ TARGETS = [
     _foot("jvc football shirt", 30),
     _foot("samsung football shirt", 28),
     _foot("manchester united football shirt 90s", 32),
+    _foot("manchester city football shirt 90s", 28),
     _foot("arsenal football shirt 90s", 30),
     _foot("liverpool football shirt 90s", 30),
     _foot("chelsea football shirt 90s", 30),
@@ -997,6 +973,8 @@ TARGETS = [
     _foot("newcastle football shirt 90s", 28),
     _foot("everton football shirt 90s", 28),
     _foot("leeds football shirt 90s", 28),
+    _foot("west ham football shirt 90s", 28),
+    _foot("aston villa football shirt 90s", 28),
     _foot("england football shirt 90s", 30),
     _foot("celtic football shirt vintage", 28),
     _foot("rangers football shirt vintage", 28),
@@ -1196,14 +1174,12 @@ MISSPELL_PLAN = [
     ("dickies", ["dickie", "dickeys"],
      [("jacket", "tops", 27)]),
     ("ralph_lauren", ["ralf lauren", "ralph laren", "ralph lauran"],
-     [("jumper", "tops", 14, {"require_any": RL_TYPE_WORDS})]),
+     [("jumper", "tops", 18, {"require_any": RL_TYPE_WORDS})]),
     ("patagonia", ["patagonai", "patagona", "patogonia"],
      [("fleece", "tops", 36, {"min_buy": 8, "require_any": PATAGONIA_WORDS})]),
     ("cameras", ["cannon"],
      [("ixus", None, 25, {"min_buy": 8, "require_any": CAMERA_WORDS}),
       ("powershot", None, 25, {"min_buy": 8, "require_any": CAMERA_WORDS})]),
-    ("mertra_tnf", ["northface", "tnf"],
-     [("puffer", "tops", 32, {"alert_under": 16, "require_any": NF_PUFFER_WORDS})]),
     ("mertra_tnf", ["mertrra", "meertra"],
      [("puffer", None, 60, {"alert_under": 42, "ping_under": 38, "items": 30,
                             "require_any": MERTRA_PUFFER_WORDS})]),
