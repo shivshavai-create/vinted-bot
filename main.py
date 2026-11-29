@@ -1,3 +1,4 @@
+import concurrent.futures
 import datetime
 import html as html_lib
 import io
@@ -5,6 +6,7 @@ import json
 import re
 import statistics
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -41,7 +43,7 @@ ALLOWED_CONDITIONS["vintage_tees"] = TEE_CONDITIONS
 
 # When Vinted does not show the condition, these categories only get through if the listing
 # text proves it (e.g. "brand new", "worn once") or Vinted's own condition pre-filter returned
-# it. Other categories with a condition rule (vintage tees) are let through with a warning flag.
+# it. Other categories with a condition rule (vintage tees) are let through.
 BLOCK_UNKNOWN_CONDITION_FOR = set(SHOE_CHANNELS)
 
 CONDITION_PROOF_WORDS = [
@@ -65,16 +67,20 @@ TEE_WORN_FLAGS = [
 EXTRA_CONDITION_FLAGS = {ch: SHOE_WORN_FLAGS for ch in SHOE_CHANNELS}
 EXTRA_CONDITION_FLAGS["vintage_tees"] = TEE_WORN_FLAGS
 
+# Vinted condition labels (used to spot the condition anywhere in a listing's data)
+CONDITION_LABELS = {"new with tags", "new without tags", "very good", "good", "satisfactory"}
+STATUS_ID_LABELS = {6: "New with tags", 1: "New without tags", 2: "Very good", 3: "Good", 4: "Satisfactory"}
+
 # Used for the Tag & Era link when the listing has no brand
 CATEGORY_BRAND_FALLBACK = {
     "carhartt": "Carhartt", "dickies": "Dickies", "ralph_lauren": "Ralph Lauren",
     "football": "football shirt", "cameras": "camera", "patagonia": "Patagonia",
-    "shoes": "Nike", "mertra_tnf": "The North Face", "stone_cp": "Stone Island",
+    "shoes": "Nike", "mertra_tnf": "Mertra", "stone_cp": "Stone Island",
     "vintage_tees": "vintage band t-shirt", "nb_shoes": "New Balance", "adidas_shoes": "Adidas",
 }
 BRAND_DISPLAY = {
-    "ralph": "Ralph Lauren", "polo": "Polo Ralph Lauren", "tnf": "The North Face",
-    "northface": "The North Face", "newbalance": "New Balance", "carhart": "Carhartt",
+    "ralph": "Ralph Lauren", "polo": "Polo Ralph Lauren", "mertra": "Mertra",
+    "newbalance": "New Balance", "carhart": "Carhartt",
     "dickie": "Dickies", "rrl": "RRL", "double rl": "Double RL",
     "stone island": "Stone Island", "cp company": "C.P. Company", "c.p. company": "C.P. Company",
     "c.p company": "C.P. Company", "c p company": "C.P. Company", "cp comp": "C.P. Company",
@@ -86,13 +92,14 @@ SEEN_FILE = "seen.json"
 ALERTED_FILE = "alerted.json"
 STATS_FILE = "stats.json"
 RECENT_FILE = "recent_sellers.json"
+PRICES_FILE = "prices.json"
 RECENT_SECONDS = 24 * 60 * 60
 VALID_KINDS = {"tops", "bottoms", "shoes", "shoes_wide", "football", "sxl", None}
 SIZE_SXL_KINDS = ("football", "sxl")
 POUND = "\u00a3"
-START_TIME = time.time()
 
 scraper = VintedScraper(BASE_URL)
+_tl = threading.local()
 
 KIDS_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in cfg.KIDS_WORDS) + r")\b", re.I)
 KIDS_SIZE_RE = re.compile(r"\b\d+\s*(?:-\s*\d+\s*)?(?:y|yr|yrs|year|years|month|months|cm)\b", re.I)
@@ -102,6 +109,13 @@ BUNDLE_RE = re.compile(r"(^|\W)(with|inc|incl|including|includes|plus|comes|come
 NEGATION_RE = re.compile(r"\b(no|without|not|nothing|zero|never|nor|free of|free from)\b[^.!?\n]{0,25}$", re.I)
 CONDITION_PROOF_RE = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in CONDITION_PROOF_WORDS) + r")\b", re.I)
 STATUS_RE = re.compile(r'"status"\s*:\s*"(New with tags|New without tags|Very good|Good|Satisfactory)"')
+PAGE_STATUS_RE = re.compile(
+    r'(?:item-attributes-status|(?i:condition))[\s\S]{0,300}?(New with tags|New without tags|Very good|Good|Satisfactory)')
+UPLOADED_AGO_RE = re.compile(
+    r'(?:item-attributes-upload_date|(?i:uploaded))[\s\S]{0,300}?\b(a|an|\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago',
+    re.I)
+AGO_SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800,
+               "month": 2592000, "year": 31536000}
 
 
 def _word_re(words):
@@ -148,7 +162,7 @@ _banned_cache = {}
 
 UK_COUNTRY_NAMES = ("united kingdom", "great britain", "england", "scotland", "wales", "northern ireland")
 
-# photo links on Vinted end with the upload time, e.g. .../f800/1763215871.jpeg
+# photo links on Vinted used to end with the upload time, e.g. .../f800/1763215871.jpeg
 PHOTO_TS_RE = re.compile(r"/(\d{10})\.(?:jpe?g|png|webp)", re.I)
 
 # tracks whether Vinted's own condition pre-filter can be trusted
@@ -263,6 +277,46 @@ def nested_text(v):
     return None
 
 
+_SKIP_KEYS = {"user", "seller", "buyer", "brand_dto", "catalog", "conversion", "badge"}
+
+
+def scan_condition(obj, depth=0):
+    """Finds a Vinted condition label ('Very good', 'New with tags'...) anywhere in a listing's
+    data (including its raw json_data). Exact matches only."""
+    if obj is None or depth > 5:
+        return None
+    if isinstance(obj, str):
+        s = obj.strip()
+        return s if s.lower() in CONDITION_LABELS else None
+    if isinstance(obj, (int, float, bool)):
+        return None
+    if isinstance(obj, (list, tuple)):
+        for x in list(obj)[:30]:
+            r = scan_condition(x, depth + 1)
+            if r:
+                return r
+        return None
+    if isinstance(obj, dict):
+        items = list(obj.items())
+    else:
+        try:
+            items = list(vars(obj).items())
+        except TypeError:
+            return None
+    for k, v in items:
+        kl = str(k).lower()
+        if kl in _SKIP_KEYS:
+            continue
+        if kl in ("status_id", "condition_id") and isinstance(v, (int, float)) and not isinstance(v, bool):
+            label = STATUS_ID_LABELS.get(int(v))
+            if label:
+                return label
+        r = scan_condition(v, depth + 1)
+        if r:
+            return r
+    return None
+
+
 def get_brand(item):
     for name in ("brand_title", "brand"):
         t = nested_text(field(item, name))
@@ -284,7 +338,7 @@ def get_status(item):
         t = nested_text(field(item, name))
         if t:
             return t
-    return None
+    return scan_condition(item)
 
 
 def review_stats(user):
@@ -352,22 +406,39 @@ def normalize_items(res):
     return []
 
 
+def get_scraper():
+    """Each search thread gets its own scraper (the main thread uses the global one)."""
+    s = getattr(_tl, "scraper", None)
+    if s is None:
+        if threading.current_thread() is threading.main_thread():
+            s = scraper
+        else:
+            try:
+                s = VintedScraper(BASE_URL)
+            except Exception as e:
+                print("[WARN] Could not start a search worker scraper: " + str(e)[:100])
+                s = scraper
+        _tl.scraper = s
+    return s
+
+
 def search_with_retry(query, status_ids=None):
     """Returns (items or None, whether Vinted's condition pre-filter was applied)."""
     base = {"search_text": query, "order": "newest_first"}
+    sc = get_scraper()
     if status_ids:
         params = dict(base)
         params["status_ids"] = status_ids
         for attempt in range(2):
             try:
-                return normalize_items(scraper.search(params)), True
+                return normalize_items(sc.search(params)), True
             except Exception as e:
                 print("[WARN] Filtered search attempt " + str(attempt + 1) + " failed for '" + query + "': " + str(e)[:120])
                 time.sleep(2 * (attempt + 1))
         print("[WARN] Condition pre-filter failed for '" + query + "' - searching without it")
     for attempt in range(3):
         try:
-            return normalize_items(scraper.search(base)), False
+            return normalize_items(sc.search(base)), False
         except Exception as e:
             print("[WARN] Search attempt " + str(attempt + 1) + " failed for '" + query + "': " + str(e)[:120])
             time.sleep(2 * (attempt + 1))
@@ -386,7 +457,7 @@ def describe_fields(obj):
         return sorted(n for n in dir(obj) if not n.startswith("_") and not callable(getattr(obj, n, None)))
 
 
-_debug_done = {"search": False, "detail": False, "page": 0}
+_debug_done = {"search": False, "detail": False, "page": 0, "snippet": 0}
 
 
 # ---------------------------------------------------------------
@@ -475,9 +546,6 @@ def ts_from_photo_url(url):
     return ts if plausible_ts(ts) else None
 
 
-_SKIP_TS_KEYS = {"user", "seller", "buyer", "brand_dto", "catalog", "conversion", "badge"}
-
-
 def deep_collect_ts(obj, created, stamps, depth=0):
     """Walks a listing (dicts, lists, objects) and collects 'created'-style and 'timestamp' values."""
     if obj is None or depth > 4 or isinstance(obj, (str, int, float, bool)):
@@ -495,7 +563,7 @@ def deep_collect_ts(obj, created, stamps, depth=0):
             return
     for k, v in items:
         kl = str(k).lower()
-        if kl in _SKIP_TS_KEYS:
+        if kl in _SKIP_KEYS:
             continue
         if isinstance(v, (str, int, float)) and not isinstance(v, bool):
             if "created" in kl or "uploaded" in kl or "published" in kl:
@@ -512,7 +580,7 @@ def deep_collect_ts(obj, created, stamps, depth=0):
 
 def get_created_ts(item):
     """Listing creation time (Unix). Tries Vinted's own fields, a deep scan of the whole
-    listing, the photo timestamp, then the upload time that is part of every photo link."""
+    listing, the photo timestamp, then the upload time inside a photo link (older links)."""
     for name in ("created_at_ts", "created_at"):
         ts = to_unix(field(item, name))
         if plausible_ts(ts):
@@ -712,6 +780,51 @@ def _ld_products(page_html):
     return out
 
 
+def _photos_from_json_array(texts):
+    """Finds the item's own "photos": [...] array inside the page data and returns its links."""
+    for txt in texts:
+        i = txt.find('"photos"')
+        tries = 0
+        while i != -1 and tries < 6:
+            tries += 1
+            j = txt.find("[", i)
+            if j == -1 or j - i > 20:
+                i = txt.find('"photos"', i + 1)
+                continue
+            depth, k = 0, j
+            limit = min(len(txt), j + 40000)
+            while k < limit:
+                c = txt[k]
+                if c == "[":
+                    depth += 1
+                elif c == "]":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k += 1
+            chunk = txt[j:k + 1]
+            found = re.findall(r'"full_size_url"\s*:\s*"(https:[^"]+)"', chunk)
+            if not found:
+                found = re.findall(r'"url"\s*:\s*"(https:[^"]*vinted[^"]+)"', chunk)
+            urls = []
+            for u in found:
+                u = u.replace("\\u0026", "&").replace("\\/", "/")
+                if u not in urls:
+                    urls.append(u)
+            if urls:
+                return urls[:6]
+            i = txt.find('"photos"', i + 1)
+    return []
+
+
+def _page_snippet(page_html, needle):
+    i = page_html.lower().find(needle)
+    if i == -1:
+        return "(not on the page)"
+    chunk = re.sub(r"<[^>]+>", " ", page_html[max(0, i - 60): i + 260])
+    return re.sub(r"\s+", " ", chunk).strip()[:200]
+
+
 def parse_listing_page(page_html):
     """Pulls description, condition, size, brand, publish time, seller country, reviews and
     photos out of a Vinted listing page (best effort)."""
@@ -720,6 +833,7 @@ def parse_listing_page(page_html):
            "country": None, "rep": None, "rep_count": None, "photos": []}
 
     prods = _ld_products(page_html)
+    ld_photos = []
     if prods:
         p = prods[0]
         desc = p.get("description")
@@ -729,7 +843,7 @@ def parse_listing_page(page_html):
         if isinstance(img, str):
             img = [img]
         if isinstance(img, list):
-            out["photos"] = [i for i in img if isinstance(i, str) and i.startswith("http")][:6]
+            ld_photos = [i for i in img if isinstance(i, str) and i.startswith("http")][:6]
         b = p.get("brand")
         if isinstance(b, dict) and isinstance(b.get("name"), str):
             out["brand"] = b["name"]
@@ -742,21 +856,40 @@ def parse_listing_page(page_html):
         if d:
             out["description"] = d.strip()
 
+    # condition: data first, then the visible "Condition" row
     for txt in texts:
         m = STATUS_RE.search(txt)
         if m:
             out["status"] = m.group(1)
             break
-    out["size"] = out["size"] or _json_str(texts, "size_title")
+    if not out["status"]:
+        m = PAGE_STATUS_RE.search(page_html)
+        if m:
+            out["status"] = m.group(1)
+
+    out["size"] = _json_str(texts, "size_title")
     out["brand"] = out["brand"] or _json_str(texts, "brand_title")
+
+    # publish time: data first, then the visible "Uploaded ... ago" text
     created = _json_str(texts, "created_at_ts") or _json_str(texts, "created_at")
     ts = to_unix(created) if created else None
     out["created_ts"] = ts if plausible_ts(ts) else None
+    if out["created_ts"] is None:
+        m = UPLOADED_AGO_RE.search(page_html)
+        if m:
+            n = 1 if m.group(1).lower() in ("a", "an") else int(m.group(1))
+            ts = int(time.time() - n * AGO_SECONDS[m.group(2).lower()])
+            if plausible_ts(ts):
+                out["created_ts"] = ts
+
     out["country"] = _json_str(texts, "country_iso_code") or _json_str(texts, "country_code")
     out["rep"] = _json_num(texts, "feedback_reputation")
     out["rep_count"] = _json_num(texts, "feedback_count")
 
-    if not out["photos"]:
+    # photos: prefer whichever source gives the most
+    arr_photos = _photos_from_json_array(texts)
+    photos = max([ld_photos, arr_photos], key=len)
+    if len(photos) < 2:
         found = []
         for txt in texts:
             for u in re.findall(r'"full_size_url"\s*:\s*"(https:[^"]+)"', txt):
@@ -765,7 +898,10 @@ def parse_listing_page(page_html):
                     found.append(u)
             if found:
                 break
-        out["photos"] = found[:4]
+        if len(found) > len(photos):
+            photos = found[:4]
+    out["photos"] = photos
+
     if out["created_ts"] is None:
         for u in out["photos"]:
             ts = ts_from_photo_url(u)
@@ -784,13 +920,15 @@ def fetch_listing_page(url, item_id):
             print("[WARN] Listing page reads are failing - Vinted may be blocking them. Using search data only.")
             _page["off_told"] = True
         return None
-    if urllib.parse.urlparse(url).netloc.lower().endswith(UK_HOST) is False:
+    if not urllib.parse.urlparse(url).netloc.lower().endswith(UK_HOST):
         return None
     result = None
+    raw_html = None
     try:
         r = page_session().get(url, timeout=15)
         if r.status_code == 200 and len(r.text) > 5000:
-            result = parse_listing_page(r.text)
+            raw_html = r.text
+            result = parse_listing_page(raw_html)
         else:
             print("[WARN] Listing page " + str(item_id) + " returned status " + str(r.status_code))
     except requests.RequestException as e:
@@ -803,6 +941,11 @@ def fetch_listing_page(url, item_id):
             print("[DEBUG] page read " + str(item_id) + ": description=" + str(len(result["description"]))
                   + " chars, condition=" + str(result["status"]) + ", published=" + str(result["created_ts"])
                   + ", photos=" + str(len(result["photos"])))
+        # show what the page says near "Uploaded" / "Condition" while those are still missing
+        if raw_html and _debug_done["snippet"] < 2 and (result["created_ts"] is None or not result["status"]):
+            _debug_done["snippet"] += 1
+            print("[DEBUG] page text near 'uploaded': " + _page_snippet(raw_html, "ploaded"))
+            print("[DEBUG] page text near 'condition': " + _page_snippet(raw_html, "ondition"))
     else:
         _page["fails"] += 1
         result = None
@@ -857,10 +1000,10 @@ def condition_verdict(channel, status, text, prefiltered):
     if status:
         return condition_allowed(channel, status), None
     if CONDITION_PROOF_RE.search(text):
-        return True, "CONDITION CONFIRMED FROM LISTING TEXT"
+        return True, None
     if prefiltered and prefilter_trusted():
-        return True, "CONDITION PRE-FILTERED BY VINTED (new / very good)"
-    return (channel not in BLOCK_UNKNOWN_CONDITION_FOR), "CONDITION NOT SHOWN - check the photos"
+        return True, None
+    return (channel not in BLOCK_UNKNOWN_CONDITION_FOR), None
 
 
 def tee_type_ok(title):
@@ -910,6 +1053,7 @@ def enrich_and_verify(d):
         merge_missing(d, extract_extras(detail, d["price"]))
 
     need_page = ((not d["description"]) or d["created_ts"] is None or d["country"] is None
+                 or len(d["photos"]) < 2
                  or (ch in ALLOWED_CONDITIONS and not d.get("status")))
     if need_page:
         merge_missing(d, fetch_listing_page(d["url"], d["id"]))
@@ -939,13 +1083,11 @@ def enrich_and_verify(d):
         era = tee_era_note(full_text)
         if not era:
             return False, "no vintage proof (single stitch / 80s / 90s / a year up to 2004)", "junk"
-        d["era_note"] = era
 
     if ch in ALLOWED_CONDITIONS:
-        ok_c, note = condition_verdict(ch, d.get("status"), full_text, d.get("prefiltered"))
+        ok_c, _note = condition_verdict(ch, d.get("status"), full_text, d.get("prefiltered"))
         if not ok_c:
             return False, "condition '" + str(d.get("status") or "not shown") + "'", "condition"
-        d["cond_note"] = note
     return True, None, None
 
 
@@ -1055,14 +1197,33 @@ def load_recent():
     return out
 
 
-def save_state(seen, alerted, day, recent):
+def load_prices(today):
+    """listing id -> [last seen price, day]. Used by the price-drop tracker."""
+    raw = read_json(PRICES_FILE)
+    out = {}
+    if isinstance(raw, dict):
+        today_d = datetime.date.fromisoformat(today)
+        for k, v in raw.items():
+            if isinstance(v, list) and len(v) == 2:
+                p, d = to_float(v[0]), parse_day(v[1])
+                if p is not None and d is not None and (today_d - d).days <= cfg.PRICE_WATCH_DAYS:
+                    out[str(k)] = [p, str(v[1])]
+    return out
+
+
+def save_state(seen, alerted, day, recent, prices):
     now = time.time()
     for k in [k for k, v in recent.items() if now - v >= RECENT_SECONDS]:
         del recent[k]
+    if len(prices) > cfg.PRICE_WATCH_MAX_ENTRIES:
+        keep = sorted(prices.items(), key=lambda kv: kv[1][1], reverse=True)[:cfg.PRICE_WATCH_MAX_ENTRIES]
+        prices.clear()
+        prices.update(keep)
     write_json(SEEN_FILE, seen)
     write_json(ALERTED_FILE, alerted)
     write_json(STATS_FILE, day)
     write_json(RECENT_FILE, recent)
+    write_json(PRICES_FILE, prices)
 
 
 def make_fp(seller, title):
@@ -1323,7 +1484,7 @@ def seller_ok(seller):
 
 
 # ---------------------------------------------------------------
-# tiers (model recognition), rare words, sold link, offers
+# tiers (model recognition), rare words, sold link
 # ---------------------------------------------------------------
 def apply_tier(channel, title, resell, max_buy, postage):
     """The most SPECIFIC matching model word wins; a tier only ever raises the price.
@@ -1365,51 +1526,10 @@ def sold_link(title):
     return "https://www.ebay.co.uk/sch/i.html?_nkw=" + q + "&LH_Sold=1&LH_Complete=1"
 
 
-def suggest_offer(price):
-    if not cfg.OFFER_ENABLED or price < cfg.OFFER_MIN_PRICE:
-        return None
-    offer = round(price * cfg.OFFER_PERCENT * 2) / 2.0
-    if offer >= price:
-        return None
-    return max(offer, 1.0)
-
-
 # ---------------------------------------------------------------
-# visual helpers
+# alert look (kept simple)
 # ---------------------------------------------------------------
 HOT_BANNER = "\U0001F6A8 HOT STREAK SELLER \u2014 CHECK WARDROBE NOW"
-
-
-def deal_roi(d):
-    return (d["net_profit"] / d["price"]) if d["price"] > 0 else 0.0
-
-
-def tier_label(profit):
-    for threshold, label in cfg.PROFIT_TIERS:
-        if profit >= threshold:
-            return label
-    return cfg.PROFIT_TIERS[-1][1]
-
-
-def score_stars(roi):
-    roi = max(roi, 0.0)
-    if roi >= 3.0:
-        n = 5
-    elif roi >= 2.0:
-        n = 4
-    elif roi >= 1.2:
-        n = 3
-    elif roi >= 0.8:
-        n = 2
-    else:
-        n = 1
-    return "\u2B50" * n + "\u2606" * (5 - n)
-
-
-def roi_bar(roi):
-    roi = max(roi, 0.0)
-    blocks = min(10, int(round(roi / 3.0 * 10)))
-    return "\u25B0" * blocks + "\u25B1" * (10 - blocks) + "  " + str(int(round(roi * 100))) + "%"
 
 
 def mk_field(name, value, inline=True):
@@ -1484,42 +1604,17 @@ def post_text(destination, text):
 
 
 def build_single_embed(d, collage_ok):
-    roi = deal_roi(d)
-    tag = cfg.CATEGORY_TAG.get(d["channel"], "")
     total = d["price"] + d["fee"]
     est = "~" if d["fee_estimated"] else ""
     title_text = d["title"] + " " + str(d.get("description") or "")
 
-    flags = []
-    if d.get("type_note"):
-        flags.append(d["type_note"])
-    if d.get("discount") is not None:
-        flags.append("INSTANT BARGAIN: " + str(int(round(d["discount"] * 100))) + "% below my resell estimate")
-    if d.get("era_note"):
-        flags.append(d["era_note"])
-    if d.get("alert_under") is not None:
-        flags.append("ALERT RULE: " + POUND + format(float(d["alert_under"]), ".0f")
-                     + " or less, profit rules skipped")
-    if d["tier_word"]:
-        flags.append("MODEL: " + d["tier_word"])
-    if d["rare_word"]:
-        flags.append("RARE: " + d["rare_word"])
-    if d["resell"] > 0 and d["price"] <= d["resell"] * 0.5:
-        flags.append("UNDERPRICED: asking " + str(int(round(100 * d["price"] / d["resell"])))
-                     + "% of my resell estimate")
-    if d.get("market_note"):
-        flags.append(d["market_note"])
-    if d["misspelled"]:
-        flags.append("MISSPELLED LISTING - double check it is genuine")
-    if d.get("ping"):
-        flags.append("BARGAIN PING")
-    if d.get("cond_note"):
-        flags.append(d["cond_note"])
-
     desc_lines = []
     if d.get("hot"):
         desc_lines.append("**" + HOT_BANNER + "**")
-    desc_lines.append("**" + tier_label(d["net_profit"]) + "**  \u00B7  " + score_stars(roi) + "  deal score")
+    if d.get("price_was"):
+        pct = int(round((1 - d["price"] / d["price_was"]) * 100))
+        desc_lines.append("\U0001F4C9 **PRICE DROP** " + money(d["price_was"]) + " \u2192 " + money(d["price"])
+                          + " (-" + str(pct) + "%)")
     desc_lines.append(short_desc(d.get("description")))
 
     # live relative time: the real publish time when Vinted gives it, otherwise when the bot found it
@@ -1560,22 +1655,12 @@ def build_single_embed(d, collage_ok):
     links.append("[\U0001F4C8 eBay Sold](" + sold_link(d["title"]) + ")")
     fields.append(mk_field("\U0001F517 Links", "  \u00B7  ".join(links), False))
 
-    profit_lines = [roi_bar(roi),
-                    "Resell " + money(d["resell"]) + "  \u00B7  Profit **+" + money(d["net_profit"]) + "**"]
-    if d["offer"] is not None:
-        profit_lines.append("\U0001F91D Offer " + money(d["offer"]) + " \u2192 profit +" + money(d["profit_offer"]))
-        profit_lines.append("```" + cfg.OFFER_MESSAGE.replace("{offer}", money(d["offer"])) + "```")
-    if flags:
-        profit_lines.append("\U0001F3AF " + "  \u00B7  ".join(flags))
-    fields.append(mk_field("\U0001F4B9 Profit check", "\n".join(profit_lines), False))
-
     embed = {
         "title": ("\U0001F1EC\U0001F1E7 " + d["title"][:200] + " | " + format(total, ".2f") + " " + POUND)[:250],
         "url": d["url"],
         "color": cfg.CATEGORY_COLOUR.get(d["channel"], 0x95A5A6),
         "description": "\n".join(desc_lines)[:1000],
         "fields": fields,
-        "footer": {"text": (tag + "  \u00B7  " + cfg.CHECKLISTS.get(d["channel"], "Inspect tags and stitching carefully"))[:300]},
     }
     author = {"name": str(d.get("seller_login") or "Unknown seller")[:200]}
     if d.get("seller_id"):
@@ -1596,19 +1681,14 @@ def build_bundle_embeds(deals):
     shown = deals[:cfg.BUNDLE_MAX_ITEMS_SHOWN]
     seller = deals[0]["seller_login"] or "unknown"
     total_ask = sum(x["price"] for x in deals)
-    total_profit = sum(x["net_profit"] for x in deals)
-    total_resell = sum(x["resell"] for x in deals)
 
     fields = [
         mk_field("\U0001F4B7 Total ask", money(total_ask)),
-        mk_field("\U0001F3F7\uFE0F Total resell", money(total_resell)),
-        mk_field("\U0001F4B0 Total profit", "+" + money(total_profit)),
+        mk_field("\U0001F4E6 Items", str(len(deals))),
     ]
     for i, x in enumerate(shown, 1):
         tag = cfg.CATEGORY_TAG.get(x["channel"], "")
-        value = (money(x["price"]) + " ask  \u00B7  resell " + money(x["resell"])
-                 + "  \u00B7  profit **+" + money(x["net_profit"]) + "**\n"
-                 + "[\U0001F50D View](" + x["url"] + ")")
+        value = money(x["price"]) + "  \u00B7  [\U0001F50D View](" + x["url"] + ")"
         lens = lens_link(x.get("image"))
         if lens:
             value += "  \u00B7  " + lens
@@ -1623,8 +1703,6 @@ def build_bundle_embeds(deals):
         "description": "**" + HOT_BANNER + "**\n**" + str(len(deals)) + " matching items** from **" + str(seller)
                        + "**\n\U0001F4AC Ask for a bundle price before buying one by one!",
         "fields": fields,
-        "footer": {"text": "Deal Hunter \U0001F4E6 bundle"},
-        "timestamp": now_iso(),
     }
     author = {"name": str(seller)[:200]}
     if deals[0].get("seller_id"):
@@ -1721,7 +1799,7 @@ def send_bundle(deals):
 STAT_KEYS = ["checked", "already_alerted", "relist_blocked", "kids", "accessory_blocked",
              "brand_mismatch", "keyword_missing", "modern_skipped", "condition_flags",
              "bad_condition", "junk_or_size", "seller_filtered", "non_uk", "price_out_of_range",
-             "low_profit", "not_bargain", "qualified", "sent", "bundles", "errors"]
+             "low_profit", "not_bargain", "price_drops", "qualified", "sent", "bundles", "errors"]
 
 
 def new_day_stats(day):
@@ -1761,7 +1839,7 @@ def maybe_send_daily_summary(day_stats):
         "Too expensive: " + str(g("price_out_of_range", 0)) + ", profit too low: " + str(g("low_profit", 0))
         + ", not a true bargain: " + str(g("not_bargain", 0)),
         "Deals found: **" + str(g("qualified", 0)) + "**, messages sent: **" + str(g("sent", 0))
-        + "** (wardrobe bundles: " + str(g("bundles", 0)) + ")",
+        + "** (wardrobe bundles: " + str(g("bundles", 0)) + ", price drops: " + str(g("price_drops", 0)) + ")",
     ]
     if g("keyword_missing", 0):
         lines.append("Skipped (not the wanted type): " + str(g("keyword_missing", 0)))
@@ -1811,21 +1889,18 @@ def run():
     today = now.strftime("%Y-%m-%d")
     seen, alerted, day = load_state(today)
     recent = load_recent()
-
-    # where the last run stopped (so every search gets its turn across 5-minute runs)
-    raw_cursor = day.get("cursor", 0)
-    cursor = int(raw_cursor) if isinstance(raw_cursor, (int, float)) else 0
+    prices = load_prices(today)
     if day.get("day") != today:
         maybe_send_daily_summary(day)
         day = new_day_stats(today)
-    day["cursor"] = cursor
 
+    workers = max(1, int(getattr(cfg, "SEARCH_WORKERS", 1)))
     print("[UK ONLY] searching " + BASE_URL + " | GBP listings and UK sellers only")
     print("[STATE] checked-before: " + str(len(seen)) + " | alerted ids: " + str(len(alerted["ids"]))
           + " | alerted relist fingerprints: " + str(len(alerted["fps"]))
-          + " | sellers alerted in last 24h: " + str(len(recent)))
+          + " | sellers alerted in last 24h: " + str(len(recent))
+          + " | prices watched: " + str(len(prices)))
 
-    deals = []
     queued = set()
     queued_fps = set()
     market = {}                 # (category, model) -> {item id: price}, for the live price check
@@ -1833,337 +1908,328 @@ def run():
     stats = {k: 0 for k in STAT_KEYS}
     stats["already_seen"] = 0
     stats["seller_data"] = 0
-    searches_total = 0
-    searches_with_results = 0
+    counts = {"searches": 0, "with_results": 0, "sent": 0, "debug": 0}
+    per_channel = {}
 
     for dest in sorted(cfg.WEBHOOK_SECRETS):
         found = "yes" if cfg.get_webhook(dest) else "NO - secret missing or name mismatch"
         print("[CHECK] Webhook for " + dest + ": " + found)
 
-    # carry on from where the previous run stopped
     targets = [t for t in cfg.TARGETS if t["channel"] in cfg.ENABLED_CHANNELS]
-    n_targets = len(targets)
-    start = cursor % n_targets if n_targets else 0
-    if n_targets:
-        targets = targets[start:] + targets[:start]
-    done = 0
+    print("[RUN] " + str(len(targets)) + " searches, " + str(workers) + " at a time")
 
-    try:
-        for t in targets:
-            if time.time() - START_TIME > cfg.TIME_BUDGET_SECONDS:
-                print("[INFO] Time budget reached after " + str(done) + " of " + str(n_targets)
-                      + " searches - the next run carries on from here.")
-                break
+    def watch_price(item_id, price):
+        if cfg.PRICE_DROP_ENABLED:
+            prices[item_id] = [round(price, 2), today]
 
-            query = t["query"]
-            base_resell, base_max = float(t["resell"]), float(t["max_buy"])
-            min_buy_target = float(t.get("min_buy", cfg.MIN_BUY_PRICE))
-            channel, kind = t["channel"], t.get("kind")
-            postage_target = float(t.get("postage", cfg.POSTAGE_BY_CHANNEL.get(channel, cfg.POSTAGE_COST)))
-            must_match = t.get("must_match")
-            misspelled = bool(t.get("misspelled"))
-            require_any = t.get("require_any")
-            ping_under = to_float(t.get("ping_under"))
-            max_items = int(t.get("items", cfg.ITEMS_PER_SEARCH))
+    # -----------------------------------------------------------
+    # ONE search's results -> the deals that pass every filter
+    # -----------------------------------------------------------
+    def handle_search(t, items, filtered):
+        batch = []
+        query = t["query"]
+        base_resell, base_max = float(t["resell"]), float(t["max_buy"])
+        min_buy_target = float(t.get("min_buy", cfg.MIN_BUY_PRICE))
+        channel, kind = t["channel"], t.get("kind")
+        postage_target = float(t.get("postage", cfg.POSTAGE_BY_CHANNEL.get(channel, cfg.POSTAGE_COST)))
+        must_match = t.get("must_match")
+        misspelled = bool(t.get("misspelled"))
+        require_any = t.get("require_any")
+        ping_under = to_float(t.get("ping_under"))
+        max_items = int(t.get("items", cfg.ITEMS_PER_SEARCH))
 
-            print("\n[SEARCH] " + query)
-            searches_total += 1
-            done += 1
-            items, filtered = search_with_retry(query, cfg.SEARCH_STATUS_IDS.get(channel))
+        print("\n[SEARCH] " + query)
+        counts["searches"] += 1
+        if not items:
+            print("[WARN] 0 items (possible block or empty search)")
+            return batch
+        counts["with_results"] += 1
 
-            if not items:
-                print("[WARN] 0 items (possible block or empty search)")
-                time.sleep(cfg.SEARCH_SLEEP_SECONDS)
-                continue
-            searches_with_results += 1
+        if not _debug_done["search"]:
+            _debug_done["search"] = True
+            print("[DEBUG] search item fields: " + ", ".join(describe_fields(items[0])))
+            print("[DEBUG] search seller fields: " + ", ".join(describe_fields(field(items[0], "user"))))
 
-            if not _debug_done["search"]:
-                _debug_done["search"] = True
-                print("[DEBUG] search item fields: " + ", ".join(describe_fields(items[0])))
-                print("[DEBUG] search seller fields: " + ", ".join(describe_fields(field(items[0], "user"))))
+        for item in items[:max_items]:
+            try:
+                item_id = str(field(item, "id", ""))
+                if not item_id or item_id == "None" or item_id in queued:
+                    continue
 
-            for item in items[:max_items]:
-                try:
-                    item_id = str(field(item, "id", ""))
-                    if not item_id or item_id == "None" or item_id in queued:
-                        continue
+                stats["checked"] += 1
+                price = parse_price(field(item, "price"))
+                if price is None:
+                    continue
 
-                    stats["checked"] += 1
-                    if item_id in alerted["ids"]:
+                # price-drop tracker: did this listing get cheaper since we last saw it?
+                price_was = None
+                rec = prices.get(item_id)
+                if cfg.PRICE_DROP_ENABLED and rec and rec[0] > price:
+                    price_was = rec[0]
+                is_realert = False
+                if item_id in alerted["ids"]:
+                    if price_was is not None and price <= price_was * (1 - cfg.PRICE_DROP_REALERT_PCT):
+                        is_realert = True
+                    else:
                         stats["already_alerted"] += 1
                         continue
-                    if item_id in seen:
-                        seen[item_id] = today          # still listed: keep remembering it
-                        stats["already_seen"] += 1
-                        continue
+                elif item_id in seen:
+                    seen[item_id] = today          # still listed: keep remembering it
+                    stats["already_seen"] += 1
+                    continue
+                if price_was is not None and (1 - price / price_was) < cfg.PRICE_DROP_LABEL_PCT:
+                    price_was = None               # too small a drop to mention
 
-                    title = str(field(item, "title", "Unknown") or "Unknown")
-                    desc = str(field(item, "description", "") or "")
-                    brand_field = str(field(item, "brand_title", "") or "")
-                    text = title + " " + desc
-                    price = parse_price(field(item, "price"))
-                    size_title = field(item, "size_title")
-                    if size_title is not None:
-                        size_title = str(size_title)
+                title = str(field(item, "title", "Unknown") or "Unknown")
+                desc = str(field(item, "description", "") or "")
+                brand_field = str(field(item, "brand_title", "") or "")
+                text = title + " " + desc
+                size_title = field(item, "size_title")
+                if size_title is not None:
+                    size_title = str(size_title)
 
-                    if price is None:
-                        continue
+                # UK ONLY: GBP price, a vinted.co.uk link and (when shown) a UK seller
+                uk_ok, uk_reason = listing_is_uk(item)
+                if not uk_ok:
+                    stats["non_uk"] += 1
+                    seen[item_id] = today
+                    continue
 
-                    # UK ONLY: GBP price, a vinted.co.uk link and (when shown) a UK seller
-                    uk_ok, uk_reason = listing_is_uk(item)
-                    if not uk_ok:
-                        stats["non_uk"] += 1
-                        seen[item_id] = today
-                        continue
+                if must_match and not any(m in title.lower() for m in must_match):
+                    continue
 
-                    if must_match and not any(m in title.lower() for m in must_match):
-                        continue
+                # rejections below that depend on THIS search are not remembered,
+                # so another search (different size, type or limit) can still pick the listing up
+                if require_any and not has_any_word(text, require_any):
+                    stats["keyword_missing"] += 1
+                    continue
 
-                    # rejections below that depend on THIS search are not remembered,
-                    # so another search (different size, type or limit) can still pick the listing up
-                    if require_any and not has_any_word(text, require_any):
+                if channel not in cfg.KIDS_FILTER_DISABLED and is_kids(title, size_title):
+                    stats["kids"] += 1
+                    seen[item_id] = today
+                    continue
+
+                if channel in cfg.ACCESSORY_WORDS_BY_CHANNEL and is_accessory_listing(title, channel):
+                    stats["accessory_blocked"] += 1
+                    seen[item_id] = today
+                    continue
+
+                # consoles: sort into console / controller / game (games are dropped)
+                console_type = None
+                if channel == "consoles":
+                    console_type = console_kind(title)
+                    if console_type is None:
                         stats["keyword_missing"] += 1
-                        continue
-
-                    if channel not in cfg.KIDS_FILTER_DISABLED and is_kids(title, size_title):
-                        stats["kids"] += 1
                         seen[item_id] = today
                         continue
 
-                    if channel in cfg.ACCESSORY_WORDS_BY_CHANNEL and is_accessory_listing(title, channel):
-                        stats["accessory_blocked"] += 1
+                # vintage tees: must be a tee, and a Harley or band tee (vintage proof is checked
+                # on the full listing later, so a description can prove it too)
+                era_note = None
+                if channel == "vintage_tees":
+                    if not tee_type_ok(title):
+                        stats["keyword_missing"] += 1
                         seen[item_id] = today
                         continue
+                    era_note = tee_era_note(text)
 
-                    # consoles: sort into console / controller / game (games are dropped)
-                    console_type = None
-                    if channel == "consoles":
-                        console_type = console_kind(title)
-                        if console_type is None:
-                            stats["keyword_missing"] += 1
-                            seen[item_id] = today
-                            continue
+                if cfg.BRAND_CHECK_ENABLED and not misspelled and not brand_ok(channel, text + " " + brand_field):
+                    stats["brand_mismatch"] += 1
+                    seen[item_id] = today
+                    continue
 
-                    # vintage tees: must be a tee, and a Harley or band tee (vintage proof is checked
-                    # on the full listing later, so a description can prove it too)
-                    era_note = None
-                    if channel == "vintage_tees":
-                        if not tee_type_ok(title):
-                            stats["keyword_missing"] += 1
-                            seen[item_id] = today
-                            continue
-                        era_note = tee_era_note(text)
+                # shoe channels: strict brand check (stops other brands leaking in)
+                if not strict_brand_ok(channel, title, brand_field):
+                    stats["brand_mismatch"] += 1
+                    seen[item_id] = today
+                    continue
 
-                    if cfg.BRAND_CHECK_ENABLED and not misspelled and not brand_ok(channel, text + " " + brand_field):
-                        stats["brand_mismatch"] += 1
-                        seen[item_id] = today
-                        continue
+                if cfg.CONDITION_CHECK_ENABLED and (find_red_flag(text) or find_extra_condition_flag(text, channel)):
+                    stats["condition_flags"] += 1
+                    seen[item_id] = today
+                    continue
 
-                    # shoe channels: strict brand check (stops other brands leaking in)
-                    if not strict_brand_ok(channel, title, brand_field):
-                        stats["brand_mismatch"] += 1
-                        seen[item_id] = today
-                        continue
-
-                    if cfg.CONDITION_CHECK_ENABLED and (find_red_flag(text) or find_extra_condition_flag(text, channel)):
-                        stats["condition_flags"] += 1
-                        seen[item_id] = today
-                        continue
-
-                    # condition filter: a KNOWN condition that is not allowed is blocked here
-                    # (unknown ones are checked again after the full listing is read)
-                    status_now = get_status(item)
-                    if status_now and channel in ALLOWED_CONDITIONS:
-                        allowed_now = condition_allowed(channel, status_now)
-                        if filtered:
-                            _prefilter["checked"] += 1
-                            if not allowed_now:
-                                _prefilter["bad"] += 1
+                # condition filter: a KNOWN condition that is not allowed is blocked here
+                # (unknown ones are checked again after the full listing is read)
+                status_now = get_status(item)
+                if status_now and channel in ALLOWED_CONDITIONS:
+                    allowed_now = condition_allowed(channel, status_now)
+                    if filtered:
+                        _prefilter["checked"] += 1
                         if not allowed_now:
-                            stats["bad_condition"] += 1
-                            seen[item_id] = today
-                            continue
-
-                    if is_banned(text, channel) or is_title_excluded(title, channel):
-                        stats["junk_or_size"] += 1
+                            _prefilter["bad"] += 1
+                    if not allowed_now:
+                        stats["bad_condition"] += 1
                         seen[item_id] = today
                         continue
 
-                    # football shirts: must look 90s/00s (or have a classic sponsor)
-                    if channel == "football":
-                        era_note = football_era(text)
-                        if not era_note:
-                            stats["modern_skipped"] += 1
-                            seen[item_id] = today
-                            continue
+                if is_banned(text, channel) or is_title_excluded(title, channel):
+                    stats["junk_or_size"] += 1
+                    seen[item_id] = today
+                    continue
 
-                    if not size_ok(kind, size_title, text):
-                        stats["junk_or_size"] += 1
-                        continue
-
-                    seller = get_seller(item)
-                    if seller["rep"] is not None:
-                        stats["seller_data"] += 1
-                    if not seller_ok(seller):
-                        stats["seller_filtered"] += 1
-                        seen[item_id] = today
-                        continue
-
-                    postage = postage_target
-                    min_buy = min_buy_target
-                    resell, max_buy, tier_word, model_name = apply_tier(channel, title, base_resell, base_max, postage)
-
-                    # controllers: priced as a controller, never as a console
-                    type_note = None
-                    if console_type == "controller":
-                        resell = cfg.CONTROLLER_RESELL
-                        max_buy = cfg.CONTROLLER_MAX_PRICE
-                        tier_word, model_name = None, None
-                        postage = cfg.CONTROLLER_POSTAGE
-                        min_buy = cfg.CONTROLLER_MIN_PRICE
-                        type_note = ("CONTROLLER ONLY - priced as a controller (" + money(resell)
-                                     + " resell), sent at " + money(cfg.CONTROLLER_MAX_PRICE) + " or less")
-
-                    if model_name:
-                        market.setdefault((channel, model_name), {})[item_id] = price
-
-                    # vintage vs modern pricing (Carhartt + Dickies only)
-                    is_modern = False
-                    if channel in cfg.MODERN_RESELL_FACTOR:
-                        vintage_word = find_vintage(text)
-                        if vintage_word:
-                            era_note = "VINTAGE: " + vintage_word
-                        else:
-                            is_modern = True
-                            factor = cfg.MODERN_RESELL_FACTOR[channel]
-                            resell = resell * factor
-                            max_buy = cfg.max_buy_for(resell, channel, postage)
-                            era_note = "MODERN: resell cut to " + str(int(round(factor * 100))) + "%"
-
-                    if is_modern and t.get("no_modern"):
+                # football shirts: must look 90s/00s (or have a classic sponsor)
+                if channel == "football":
+                    era_note = football_era(text)
+                    if not era_note:
                         stats["modern_skipped"] += 1
+                        seen[item_id] = today
                         continue
 
-                    # untested cameras: allowed, but priced lower
-                    if channel in cfg.UNTESTED_RESELL_FACTOR and UNTESTED_RE.search(text):
-                        factor = cfg.UNTESTED_RESELL_FACTOR[channel]
+                if not size_ok(kind, size_title, text):
+                    stats["junk_or_size"] += 1
+                    continue
+
+                seller = get_seller(item)
+                if seller["rep"] is not None:
+                    stats["seller_data"] += 1
+                if not seller_ok(seller):
+                    stats["seller_filtered"] += 1
+                    seen[item_id] = today
+                    continue
+
+                postage = postage_target
+                min_buy = min_buy_target
+                resell, max_buy, tier_word, model_name = apply_tier(channel, title, base_resell, base_max, postage)
+
+                # controllers: priced as a controller, never as a console
+                if console_type == "controller":
+                    resell = cfg.CONTROLLER_RESELL
+                    max_buy = cfg.CONTROLLER_MAX_PRICE
+                    tier_word, model_name = None, None
+                    postage = cfg.CONTROLLER_POSTAGE
+                    min_buy = cfg.CONTROLLER_MIN_PRICE
+
+                if model_name:
+                    market.setdefault((channel, model_name), {})[item_id] = price
+
+                # vintage vs modern pricing (Carhartt + Dickies only)
+                is_modern = False
+                if channel in cfg.MODERN_RESELL_FACTOR:
+                    vintage_word = find_vintage(text)
+                    if vintage_word:
+                        era_note = "VINTAGE: " + vintage_word
+                    else:
+                        is_modern = True
+                        factor = cfg.MODERN_RESELL_FACTOR[channel]
                         resell = resell * factor
                         max_buy = cfg.max_buy_for(resell, channel, postage)
-                        era_note = "UNTESTED: resell cut to " + str(int(round(factor * 100))) + "%"
+                        era_note = "MODERN: resell cut to " + str(int(round(factor * 100))) + "%"
 
-                    rare_word = find_rare(channel, text)
+                if is_modern and t.get("no_modern"):
+                    stats["modern_skipped"] += 1
+                    continue
 
-                    alert_under = t.get("alert_under")
-                    if alert_under is not None:
-                        max_buy = float(alert_under)
-                        need_profit, need_roi = None, None
-                    elif rare_word:
-                        max_buy = max_buy * cfg.RARE_MAX_BUY_MULTIPLIER
-                        need_profit, need_roi = cfg.RARE_MIN_NET_PROFIT, cfg.RARE_MIN_ROI
-                    else:
-                        need_profit = cfg.MIN_PROFIT_BY_CHANNEL.get(channel, cfg.MIN_NET_PROFIT)
-                        need_roi = cfg.ROI_BY_CHANNEL.get(channel, cfg.MIN_ROI)
+                # untested cameras: allowed, but priced lower
+                if channel in cfg.UNTESTED_RESELL_FACTOR and UNTESTED_RE.search(text):
+                    factor = cfg.UNTESTED_RESELL_FACTOR[channel]
+                    resell = resell * factor
+                    max_buy = cfg.max_buy_for(resell, channel, postage)
+                    era_note = "UNTESTED: resell cut to " + str(int(round(factor * 100))) + "%"
 
+                rare_word = find_rare(channel, text)
+
+                alert_under = t.get("alert_under")
+                if alert_under is not None:
+                    max_buy = float(alert_under)
+                    need_profit, need_roi = None, None
+                elif rare_word:
+                    max_buy = max_buy * cfg.RARE_MAX_BUY_MULTIPLIER
+                    need_profit, need_roi = cfg.RARE_MIN_NET_PROFIT, cfg.RARE_MIN_ROI
+                else:
+                    need_profit = cfg.MIN_PROFIT_BY_CHANNEL.get(channel, cfg.MIN_NET_PROFIT)
+                    need_roi = cfg.ROI_BY_CHANNEL.get(channel, cfg.MIN_ROI)
+
+                if console_type == "controller":
+                    max_buy = cfg.CONTROLLER_MAX_PRICE
+                    need_profit, need_roi = cfg.CONTROLLER_MIN_PROFIT, cfg.CONTROLLER_MIN_ROI
+
+                if not (min_buy <= price <= max_buy):
+                    stats["price_out_of_range"] += 1
+                    if min_buy <= price <= max_buy * cfg.PRICE_WATCH_MAX_RATIO:
+                        watch_price(item_id, price)
+                    continue
+
+                net_profit = resell * (1 - cfg.RESELL_FEE_PCT) - price - postage
+                if need_profit is not None and (net_profit < need_profit or net_profit < price * need_roi):
+                    stats["low_profit"] += 1
+                    near_misses.append((net_profit, title, price))
+                    watch_price(item_id, price)
+                    continue
+
+                # INSTANT BARGAIN: must be well below the resell estimate AND leave real profit
+                discount = (1.0 - price / resell) if resell > 0 else 0.0
+                if cfg.INSTANT_BARGAIN_ENABLED:
                     if console_type == "controller":
-                        max_buy = cfg.CONTROLLER_MAX_PRICE
-                        need_profit, need_roi = cfg.CONTROLLER_MIN_PROFIT, cfg.CONTROLLER_MIN_ROI
-
-                    if not (min_buy <= price <= max_buy):
-                        stats["price_out_of_range"] += 1
-                        continue
-
-                    net_profit = resell * (1 - cfg.RESELL_FEE_PCT) - price - postage
-                    if need_profit is not None and (net_profit < need_profit or net_profit < price * need_roi):
-                        stats["low_profit"] += 1
+                        min_disc, min_prof = cfg.CONTROLLER_BARGAIN
+                    else:
+                        min_disc, min_prof = cfg.INSTANT_BARGAIN_BY_CHANNEL.get(
+                            channel, (cfg.INSTANT_BARGAIN_MIN_DISCOUNT, cfg.INSTANT_BARGAIN_MIN_PROFIT))
+                    if discount < min_disc or net_profit < min_prof:
+                        stats["not_bargain"] += 1
                         near_misses.append((net_profit, title, price))
+                        watch_price(item_id, price)
                         continue
 
-                    # INSTANT BARGAIN: must be well below the resell estimate AND leave real profit
-                    discount = (1.0 - price / resell) if resell > 0 else 0.0
-                    if cfg.INSTANT_BARGAIN_ENABLED:
-                        if console_type == "controller":
-                            min_disc, min_prof = cfg.CONTROLLER_BARGAIN
-                        else:
-                            min_disc, min_prof = cfg.INSTANT_BARGAIN_BY_CHANNEL.get(
-                                channel, (cfg.INSTANT_BARGAIN_MIN_DISCOUNT, cfg.INSTANT_BARGAIN_MIN_PROFIT))
-                        if discount < min_disc or net_profit < min_prof:
-                            stats["not_bargain"] += 1
-                            near_misses.append((net_profit, title, price))
-                            continue
+                # repeat protection: the same seller + title was already alerted (a relist)
+                fp = make_fp(seller, title)
+                if fp and (((fp in alerted["fps"]) and not is_realert) or fp in queued_fps):
+                    stats["relist_blocked"] += 1
+                    seen[item_id] = today
+                    continue
 
-                    # repeat protection: the same seller + title was already alerted (a relist)
-                    fp = make_fp(seller, title)
-                    if fp and (fp in alerted["fps"] or fp in queued_fps):
-                        stats["relist_blocked"] += 1
-                        seen[item_id] = today
-                        continue
+                ping = bool(ping_under is not None and price <= ping_under)
+                ex = extract_extras(item, price)
 
-                    offer = suggest_offer(price)
-                    profit_offer = None
-                    if offer is not None:
-                        profit_offer = resell * (1 - cfg.RESELL_FEE_PCT) - offer - postage
+                stats["qualified"] += 1
+                if price_was is not None:
+                    stats["price_drops"] += 1
+                queued.add(item_id)
+                if fp:
+                    queued_fps.add(fp)
+                batch.append({
+                    "id": item_id, "title": title, "price": price, "kind": kind,
+                    "url": full_url(field(item, "url")), "image": get_image_url(item),
+                    "photos": ex["photos"], "created_ts": ex["created_ts"],
+                    "found_ts": int(time.time()),
+                    "description": ex["description"] or desc.strip(),
+                    "fee": ex["fee"], "fee_estimated": ex["fee_estimated"],
+                    "country": ex["country"], "avatar": seller_avatar(item),
+                    "rep": ex["rep"], "rep_count": ex["rep_count"],
+                    "size": size_title or ex["size"], "size_searched": bool(size_title),
+                    "status": ex["status"],
+                    "brand": brand_field or ex["brand"], "brand_searched": bool(brand_field),
+                    "resell": resell, "net_profit": net_profit, "channel": channel,
+                    "discount": discount, "prefiltered": bool(filtered),
+                    "console_type": console_type, "price_was": price_was,
+                    "tier_word": tier_word, "model": model_name, "rare_word": rare_word,
+                    "misspelled": misspelled,
+                    "seller_login": seller["login"], "seller_id": seller["id"],
+                    "era_note": era_note, "alert_under": alert_under,
+                    "market_note": None, "fp": fp, "ping": ping, "hot": False,
+                })
+            except Exception as e:
+                stats["errors"] += 1
+                print("[WARN] Skipped one listing because of an error: " + str(e)[:120])
+        return batch
 
-                    ping = bool(ping_under is not None and price <= ping_under)
-                    ex = extract_extras(item, price)
-
-                    stats["qualified"] += 1
-                    queued.add(item_id)
-                    if fp:
-                        queued_fps.add(fp)
-                    deals.append({
-                        "id": item_id, "title": title, "price": price, "kind": kind,
-                        "url": full_url(field(item, "url")), "image": get_image_url(item),
-                        "photos": ex["photos"], "created_ts": ex["created_ts"],
-                        "found_ts": int(time.time()),
-                        "description": ex["description"] or desc.strip(),
-                        "fee": ex["fee"], "fee_estimated": ex["fee_estimated"],
-                        "country": ex["country"], "avatar": seller_avatar(item),
-                        "rep": ex["rep"], "rep_count": ex["rep_count"],
-                        "size": size_title or ex["size"], "size_searched": bool(size_title),
-                        "status": ex["status"],
-                        "brand": brand_field or ex["brand"], "brand_searched": bool(brand_field),
-                        "resell": resell, "net_profit": net_profit, "channel": channel,
-                        "discount": discount, "prefiltered": bool(filtered), "cond_note": None,
-                        "type_note": type_note, "console_type": console_type,
-                        "tier_word": tier_word, "model": model_name, "rare_word": rare_word,
-                        "misspelled": misspelled,
-                        "seller_login": seller["login"], "seller_id": seller["id"],
-                        "offer": offer, "profit_offer": profit_offer,
-                        "era_note": era_note, "alert_under": alert_under,
-                        "market_note": None, "fp": fp, "ping": ping, "hot": False,
-                    })
-                except Exception as e:
-                    stats["errors"] += 1
-                    print("[WARN] Skipped one listing because of an error: " + str(e)[:120])
-
-            time.sleep(cfg.SEARCH_SLEEP_SECONDS)
-
-        # remember where this run stopped
-        if n_targets:
-            day["cursor"] = (start + done) % n_targets
-
-        # health check: every search empty means Vinted is probably blocking us
-        if searches_total > 0 and searches_with_results == 0:
-            print("[ALERT] Every search returned nothing - Vinted is probably blocking this server.")
-            if not day.get("block_alerted"):
-                post_text(cfg.SUMMARY_CHANNEL,
-                          "\u26A0\uFE0F Deal Hunter: every Vinted search returned 0 results this run. "
-                          "Vinted may be blocking GitHub's servers. I will keep trying.")
-                day["block_alerted"] = True
-
-        # live price check: compare each deal with the middle price of the same model seen this run
-        for d in deals:
-            prices = list(market.get((d["channel"], d["model"]), {}).values()) if d["model"] else []
-            if len(prices) >= cfg.MARKET_MIN_LISTINGS:
-                mid = statistics.median(prices)
+    # -----------------------------------------------------------
+    # INSTANT SEND: read the full listing, verify and post each deal right away
+    # -----------------------------------------------------------
+    def flush(batch):
+        if not batch:
+            return
+        for d in batch:     # live price check against the same model seen this run
+            seen_prices = list(market.get((d["channel"], d["model"]), {}).values()) if d["model"] else []
+            if len(seen_prices) >= cfg.MARKET_MIN_LISTINGS:
+                mid = statistics.median(seen_prices)
                 if mid > 0 and d["price"] <= cfg.MARKET_UNDERPRICED_RATIO * mid:
-                    d["market_note"] = ("CHEAP VS VINTED: asking " + str(int(round(100 * d["price"] / mid)))
-                                        + "% of the typical price for this model (" + str(len(prices)) + " listings seen)")
+                    d["market_note"] = "cheap vs the typical price"
 
-        # wardrobe bundles: same seller with 2+ matching items = ONE gold embed
+        # wardrobe bundles: same seller with 2+ matching items in this batch = ONE gold embed
         units = []
         by_seller = {}
-        for d in deals:
+        for d in batch:
             key = d["seller_id"] or d["seller_login"]
             if key:
                 by_seller.setdefault(str(key), []).append(d)
@@ -2178,93 +2244,121 @@ def run():
             u["profit"] = sum(x["net_profit"] for x in u["deals"])
         units.sort(key=lambda u: u["profit"], reverse=True)
 
-        # read the FULL listing of the best deals first (UK, description, condition, size, publish
-        # time) and keep going until the per-run limits are reached
-        verified = []
-        per_channel = {}
-        verify_deadline = START_TIME + cfg.TIME_BUDGET_SECONDS + cfg.VERIFY_EXTRA_SECONDS
-        debug_printed = 0
         for u in units:
-            if len(verified) >= cfg.MAX_ALERTS_PER_RUN:
-                break
-            if time.time() > verify_deadline:
-                print("[INFO] Verification time limit reached - the rest wait for the next run")
+            if counts["sent"] >= cfg.MAX_ALERTS_PER_RUN:
                 break
             if u["type"] == "single":
                 dch = u["deals"][0]["channel"]
                 limit = cfg.MAX_ALERTS_BY_CHANNEL.get(dch, cfg.MAX_ALERTS_PER_CHANNEL)
                 if per_channel.get(dch, 0) >= limit:
                     continue
-            keep = []
-            for d in u["deals"]:
-                ok, reason, kind_blocked = enrich_and_verify(d)
-                if debug_printed < 3:
-                    debug_printed += 1
-                    print("[DEBUG] published time for '" + d["title"][:40] + "': "
-                          + (str(d["created_ts"]) if d["created_ts"] else "NOT FOUND")
-                          + " | description " + str(len(d.get("description") or "")) + " chars"
-                          + " | condition " + str(d.get("status")) + " | photo: "
-                          + str((d["photos"] or ["none"])[0])[:110])
-                if ok:
-                    keep.append(d)
-                else:
-                    if kind_blocked == "condition":
-                        stats["bad_condition"] += 1
-                    elif kind_blocked == "junk":
-                        stats["junk_or_size"] += 1
-                    else:
-                        stats["non_uk"] += 1
-                    seen[d["id"]] = today
-                    print("[BLOCKED] '" + d["title"][:50] + "': " + str(reason))
-            if not keep:
-                continue
-            u["deals"] = keep
-            if u["type"] == "bundle" and len(keep) < cfg.BUNDLE_MIN_ITEMS:
-                u["type"] = "single"
-            if u["type"] == "single":
-                dch = keep[0]["channel"]
-                per_channel[dch] = per_channel.get(dch, 0) + 1
-            verified.append(u)
-
-        sent = 0
-        for u in verified:
-            # hot streak: this seller already matched in the last 24 hours
-            now_ts = time.time()
-            for d in u["deals"]:
-                k = seller_key(d)
-                d["hot"] = bool(k and k in recent and now_ts - recent[k] < RECENT_SECONDS)
-
-            if u["type"] == "bundle":
-                ok = send_bundle(u["deals"])
-            else:
-                ok = send_single(u["deals"][0])
-            if ok:
-                # remember every item FOREVER (180 days) the moment it is sent, and save straight away
+            try:
+                keep = []
                 for d in u["deals"]:
-                    seen[d["id"]] = today
-                    alerted["ids"][d["id"]] = today
-                    if d["fp"]:
-                        alerted["fps"][d["fp"]] = today
-                    k = seller_key(d)
-                    if k:
-                        recent[k] = time.time()
-                    if d["net_profit"] > day.get("best_profit", 0.0):
-                        day["best_profit"] = d["net_profit"]
-                        day["best_title"] = d["title"]
-                    remember_top(day, d)
-                save_state(seen, alerted, day, recent)
-                sent += 1
-                if u["type"] == "bundle":
-                    stats["bundles"] += 1
-            time.sleep(1)
-        stats["sent"] = sent
+                    ok, reason, kind_blocked = enrich_and_verify(d)
+                    if counts["debug"] < 4:
+                        counts["debug"] += 1
+                        print("[DEBUG] published time for '" + d["title"][:40] + "': "
+                              + (str(d["created_ts"]) if d["created_ts"] else "NOT FOUND")
+                              + " | description " + str(len(d.get("description") or "")) + " chars"
+                              + " | condition " + str(d.get("status")) + " | photos " + str(len(d["photos"])))
+                    if ok:
+                        keep.append(d)
+                    else:
+                        if kind_blocked == "condition":
+                            stats["bad_condition"] += 1
+                        elif kind_blocked == "junk":
+                            stats["junk_or_size"] += 1
+                        else:
+                            stats["non_uk"] += 1
+                        seen[d["id"]] = today
+                        print("[BLOCKED] '" + d["title"][:50] + "': " + str(reason))
+                if not keep:
+                    continue
+                u["deals"] = keep
+                if u["type"] == "bundle" and len(keep) < cfg.BUNDLE_MIN_ITEMS:
+                    u["type"] = "single"
 
+                # hot streak: this seller already matched in the last 24 hours
+                now_ts = time.time()
+                for d in keep:
+                    k = seller_key(d)
+                    d["hot"] = bool(k and k in recent and now_ts - recent[k] < RECENT_SECONDS)
+
+                if u["type"] == "bundle":
+                    ok = send_bundle(keep)
+                else:
+                    ok = send_single(keep[0])
+                if ok:
+                    # remember every item the moment it is sent, and save straight away
+                    for d in keep:
+                        seen[d["id"]] = today
+                        alerted["ids"][d["id"]] = today
+                        if d["fp"]:
+                            alerted["fps"][d["fp"]] = today
+                        k = seller_key(d)
+                        if k:
+                            recent[k] = time.time()
+                        watch_price(d["id"], d["price"])
+                        if d["net_profit"] > day.get("best_profit", 0.0):
+                            day["best_profit"] = d["net_profit"]
+                            day["best_title"] = d["title"]
+                        remember_top(day, d)
+                    save_state(seen, alerted, day, recent, prices)
+                    counts["sent"] += 1
+                    if u["type"] == "bundle":
+                        stats["bundles"] += 1
+                    else:
+                        per_channel[keep[0]["channel"]] = per_channel.get(keep[0]["channel"], 0) + 1
+                time.sleep(1)
+            except Exception as e:
+                stats["errors"] += 1
+                print("[WARN] Could not process a deal: " + str(e)[:120])
+
+    # -----------------------------------------------------------
+    # run every search (several at a time) and handle results as they arrive
+    # -----------------------------------------------------------
+    def fetch_one(t):
+        try:
+            items, filtered = search_with_retry(t["query"], cfg.SEARCH_STATUS_IDS.get(t["channel"]))
+        except Exception as e:
+            print("[WARN] Search crashed for '" + t["query"] + "': " + str(e)[:100])
+            items, filtered = None, False
+        time.sleep(cfg.SEARCH_SLEEP_SECONDS)
+        return t, items, filtered
+
+    def iter_results():
+        if workers <= 1:
+            for t in targets:
+                yield fetch_one(t)
+            return
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        try:
+            for r in pool.map(fetch_one, targets):
+                yield r
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    try:
+        for t, items, filtered in iter_results():
+            flush(handle_search(t, items, filtered))
+
+        # health check: every search empty means Vinted is probably blocking us
+        if counts["searches"] > 0 and counts["with_results"] == 0:
+            print("[ALERT] Every search returned nothing - Vinted is probably blocking this server.")
+            if not day.get("block_alerted"):
+                post_text(cfg.SUMMARY_CHANNEL,
+                          "\u26A0\uFE0F Deal Hunter: every Vinted search returned 0 results this run. "
+                          "Vinted may be blocking GitHub's servers. I will keep trying.")
+                day["block_alerted"] = True
+
+        stats["sent"] = counts["sent"]
         day["runs"] = day.get("runs", 0) + 1
         for k in STAT_KEYS:
             day[k] = day.get(k, 0) + stats[k]
 
         print("\n===== SUMMARY =====")
-        print("Searches done this run:  " + str(done) + " of " + str(n_targets) + " (next starts at " + str(day.get("cursor", 0)) + ")")
+        print("Searches done this run:  " + str(counts["searches"]) + " of " + str(len(targets)))
         print("Listings checked:        " + str(stats["checked"]))
         print("Already alerted (blocked): " + str(stats["already_alerted"]))
         print("Relists blocked:         " + str(stats["relist_blocked"]))
@@ -2283,6 +2377,7 @@ def run():
         print("Profit too low:          " + str(stats["low_profit"]))
         print("Not a true bargain:      " + str(stats["not_bargain"]))
         print("Qualified deals:         " + str(stats["qualified"]))
+        print("Price drops found:       " + str(stats["price_drops"]))
         print("Messages sent:           " + str(stats["sent"]) + " (bundles: " + str(stats["bundles"]) + ")")
         print("Errors (skipped items):  " + str(stats["errors"]))
         if _prefilter["checked"]:
@@ -2295,7 +2390,7 @@ def run():
                 print("  GBP " + format(price, ".2f") + " '" + title[:50] + "' -> profit GBP " + format(profit, ".2f"))
     finally:
         # always write state, even if something above went wrong
-        save_state(seen, alerted, day, recent)
+        save_state(seen, alerted, day, recent, prices)
 
 
 if __name__ == "__main__":
