@@ -1,4 +1,5 @@
 import datetime
+import html as html_lib
 import io
 import json
 import re
@@ -28,22 +29,20 @@ UK_HOST = "vinted.co.uk"
 # True = block anything that cannot be PROVEN to be UK.
 UK_REQUIRE_COUNTRY_PROOF = False
 
-# Fast Buy link. {item_id} is replaced with the listing id.
-# If Vinted changes its checkout link, change it here (one line).
-FAST_BUY_URL = "https://www.vinted.co.uk/transaction/buy/new?source_screen=item&transaction%5Bitem_id%5D={item_id}"
-
 # ---------------------------------------------------------------
-# SHOE CONDITION RULES (Nike, New Balance and Adidas channels)
+# CONDITION RULES
 # Only these Vinted condition labels are allowed ("very good" = barely worn / like new).
 # ---------------------------------------------------------------
 SHOE_CHANNELS = ("shoes", "nb_shoes", "adidas_shoes")
 SHOE_CONDITIONS = ["new with tags", "new without tags", "very good"]
+TEE_CONDITIONS = ["new with tags", "new without tags", "very good", "good"]
 ALLOWED_CONDITIONS = {ch: SHOE_CONDITIONS for ch in SHOE_CHANNELS}
+ALLOWED_CONDITIONS["vintage_tees"] = TEE_CONDITIONS
 
-# True = if Vinted does not show the condition, the pair is only sent when the listing text
-# proves it (e.g. "brand new", "worn once", "like new") or Vinted's own condition pre-filter
-# returned it. False = unknown condition is allowed through with a warning flag.
-BLOCK_UNKNOWN_CONDITION = True
+# When Vinted does not show the condition, these categories only get through if the listing
+# text proves it (e.g. "brand new", "worn once") or Vinted's own condition pre-filter returned
+# it. Other categories with a condition rule (vintage tees) are let through with a warning flag.
+BLOCK_UNKNOWN_CONDITION_FOR = set(SHOE_CHANNELS)
 
 CONDITION_PROOF_WORDS = [
     "new with tags", "new without tags", "new with box", "new in box", "brand new", "bnib",
@@ -58,14 +57,20 @@ SHOE_WORN_FLAGS = [
     "yellowing", "yellowed", "needs cleaning", "needs a clean", "heavy creasing", "heavily creased",
     "good condition", "fair condition", "used", "pre loved", "preloved", "pre-loved",
 ]
+TEE_WORN_FLAGS = [
+    "heavily faded", "badly faded", "faded badly", "stain", "stains", "stained", "pit stain",
+    "pit stains", "armpit stain", "sweat stain", "cracked print", "print cracking", "cracking",
+    "peeling", "yellowing", "yellowed", "moth", "moth holes", "bobbling",
+]
 EXTRA_CONDITION_FLAGS = {ch: SHOE_WORN_FLAGS for ch in SHOE_CHANNELS}
+EXTRA_CONDITION_FLAGS["vintage_tees"] = TEE_WORN_FLAGS
 
 # Used for the Tag & Era link when the listing has no brand
 CATEGORY_BRAND_FALLBACK = {
     "carhartt": "Carhartt", "dickies": "Dickies", "ralph_lauren": "Ralph Lauren",
     "football": "football shirt", "cameras": "camera", "patagonia": "Patagonia",
     "shoes": "Nike", "mertra_tnf": "The North Face", "stone_cp": "Stone Island",
-    "vintage_tees": "vintage t-shirt", "nb_shoes": "New Balance", "adidas_shoes": "Adidas",
+    "vintage_tees": "vintage band t-shirt", "nb_shoes": "New Balance", "adidas_shoes": "Adidas",
 }
 BRAND_DISPLAY = {
     "ralph": "Ralph Lauren", "polo": "Polo Ralph Lauren", "tnf": "The North Face",
@@ -96,6 +101,12 @@ VINTAGE_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in cfg.WORKWEAR_VIN
 BUNDLE_RE = re.compile(r"(^|\W)(with|inc|incl|including|includes|plus|comes|come|and|no|without|missing|needs|excl|excluding|minus|sans|w/)(\W|$)", re.I)
 NEGATION_RE = re.compile(r"\b(no|without|not|nothing|zero|never|nor|free of|free from)\b[^.!?\n]{0,25}$", re.I)
 CONDITION_PROOF_RE = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in CONDITION_PROOF_WORDS) + r")\b", re.I)
+STATUS_RE = re.compile(r'"status"\s*:\s*"(New with tags|New without tags|Very good|Good|Satisfactory)"')
+
+
+def _word_re(words):
+    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")\b", re.I)
+
 
 # football era detection
 FOOTBALL_VINTAGE_RE = re.compile(
@@ -107,11 +118,22 @@ FOOTBALL_SPONSOR_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in cfg.FOO
 # untested cameras
 UNTESTED_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in cfg.UNTESTED_WORDS) + r")\b", re.I)
 
-# consoles: hardware vs single games
-CONSOLE_HW_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in cfg.CONSOLE_HARDWARE_WORDS) + r")\b", re.I)
-CONSOLE_GAME_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in cfg.CONSOLE_GAME_WORDS) + r")\b", re.I)
+# consoles: console / controller / game
+CONSOLE_STRONG_RE = _word_re(cfg.CONSOLE_STRONG_WORDS)
+CONSOLE_MODEL_RE = _word_re(cfg.CONSOLE_MODEL_PHRASES)
+CONTROLLER_RE = _word_re(cfg.CONTROLLER_WORDS)
+CONSOLE_GAME_RE = _word_re(cfg.CONSOLE_GAME_WORDS + cfg.CONSOLE_GAME_TITLES)
 CONSOLE_STORAGE_RE = re.compile(r"\b\d{2,4}\s?(?:gb|tb)\b", re.I)
 CONSOLE_BUNDLE_RE = re.compile(r"\b(console|handheld|bundle|system)\b", re.I)
+
+# vintage tees: Harley + bands only
+TEE_WORD_RE = _word_re(cfg.TEE_WORDS)
+HARLEY_RE = _word_re(cfg.HARLEY_WORDS)
+BAND_RE = _word_re(cfg.BAND_WORDS + cfg.BAND_GENERIC_WORDS)
+TEE_MODERN_YEAR_RE = re.compile(r"\b20(?:0[5-9]|[12]\d)\b")
+_tee_era_words = list(cfg.TEE_ACCEPT_BARE_VINTAGE and (cfg.TEE_ERA_WORDS + ["vintage", "retro"]) or cfg.TEE_ERA_WORDS)
+TEE_ERA_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(w) for w in _tee_era_words) + r"|19[89]\d|200[0-4])\b", re.I)
 
 # per-category compiled regexes
 ACCESSORY_RES = {
@@ -308,10 +330,6 @@ def tag_era_link(d):
     return "[\U0001F3F7\uFE0F Check Tag Era](https://www.google.com/search?tbm=isch&q=" + q + ")"
 
 
-def fast_buy_url(item_id):
-    return FAST_BUY_URL.replace("{item_id}", str(item_id))
-
-
 def wardrobe_url(seller_id):
     return BASE_URL + "/member/" + str(seller_id) if seller_id else BASE_URL
 
@@ -368,7 +386,7 @@ def describe_fields(obj):
         return sorted(n for n in dir(obj) if not n.startswith("_") and not callable(getattr(obj, n, None)))
 
 
-_debug_done = {"search": False, "detail": False}
+_debug_done = {"search": False, "detail": False, "page": 0}
 
 
 # ---------------------------------------------------------------
@@ -423,7 +441,7 @@ def listing_is_uk(item):
 
 
 # ---------------------------------------------------------------
-# extra listing details (fee, publish time, reviews, photos)
+# publish time (several sources) and extra listing details
 # ---------------------------------------------------------------
 def to_unix(v):
     if v is None or isinstance(v, bool):
@@ -445,40 +463,74 @@ def to_unix(v):
         return None
 
 
+def plausible_ts(ts):
+    return ts is not None and 1_300_000_000 < ts < time.time() + 86400
+
+
 def ts_from_photo_url(url):
     m = PHOTO_TS_RE.search(url or "")
     if not m:
         return None
     ts = int(m.group(1))
-    if 1_300_000_000 < ts < time.time() + 86400:
-        return ts
-    return None
+    return ts if plausible_ts(ts) else None
+
+
+_SKIP_TS_KEYS = {"user", "seller", "buyer", "brand_dto", "catalog", "conversion", "badge"}
+
+
+def deep_collect_ts(obj, created, stamps, depth=0):
+    """Walks a listing (dicts, lists, objects) and collects 'created'-style and 'timestamp' values."""
+    if obj is None or depth > 4 or isinstance(obj, (str, int, float, bool)):
+        return
+    if isinstance(obj, (list, tuple)):
+        for x in list(obj)[:20]:
+            deep_collect_ts(x, created, stamps, depth + 1)
+        return
+    if isinstance(obj, dict):
+        items = list(obj.items())
+    else:
+        try:
+            items = list(vars(obj).items())
+        except TypeError:
+            return
+    for k, v in items:
+        kl = str(k).lower()
+        if kl in _SKIP_TS_KEYS:
+            continue
+        if isinstance(v, (str, int, float)) and not isinstance(v, bool):
+            if "created" in kl or "uploaded" in kl or "published" in kl:
+                ts = to_unix(v)
+                if plausible_ts(ts):
+                    created.append(ts)
+            elif kl == "timestamp":
+                ts = to_unix(v)
+                if plausible_ts(ts):
+                    stamps.append(ts)
+        else:
+            deep_collect_ts(v, created, stamps, depth + 1)
 
 
 def get_created_ts(item):
-    """Listing creation time (Unix). Tries Vinted's own fields, the photo timestamp,
-    then the upload time that is part of every photo link."""
+    """Listing creation time (Unix). Tries Vinted's own fields, a deep scan of the whole
+    listing, the photo timestamp, then the upload time that is part of every photo link."""
     for name in ("created_at_ts", "created_at"):
         ts = to_unix(field(item, name))
-        if ts:
+        if plausible_ts(ts):
             return ts
+    created, stamps = [], []
+    deep_collect_ts(item, created, stamps)
+    if created:
+        return max(created)
     photo = field(item, "photo")
     if photo:
         hi = field(photo, "high_resolution")
         if hi:
             ts = to_unix(field(hi, "timestamp"))
-            if ts:
+            if plausible_ts(ts):
                 return ts
         ts = to_unix(field(photo, "timestamp"))
-        if ts:
+        if plausible_ts(ts):
             return ts
-    photos = field(item, "photos")
-    if isinstance(photos, (list, tuple)) and photos:
-        hi = field(photos[0], "high_resolution")
-        if hi:
-            ts = to_unix(field(hi, "timestamp"))
-            if ts:
-                return ts
     candidates = []
     if photo:
         for key in ("url", "full_size_url"):
@@ -488,6 +540,8 @@ def get_created_ts(item):
         ts = ts_from_photo_url(u)
         if ts:
             return ts
+    if stamps:
+        return min(stamps)
     return None
 
 
@@ -528,6 +582,9 @@ def extract_extras(item, price):
     }
 
 
+# ---------------------------------------------------------------
+# reading the FULL listing: (1) the scraper's item lookup, (2) the listing page itself
+# ---------------------------------------------------------------
 _detail_cache = {}
 _detail_state = {"fails": 0, "off_told": False}
 
@@ -568,20 +625,15 @@ def call_detail(item_id):
 
 
 def fetch_item_detail(item_id):
-    """Full listing lookup (cached, with retries). Returns None if it cannot be fetched."""
+    """Scraper item lookup (cached). Returns None if it cannot be fetched."""
     if item_id in _detail_cache:
         return _detail_cache[item_id]
-    if _detail_state["fails"] >= 6:
+    if _detail_state["fails"] >= 3:
         if not _detail_state["off_told"]:
-            print("[WARN] Item lookups switched off for the rest of this run (too many failures).")
+            print("[INFO] Scraper item lookups are failing - reading the listing page instead.")
             _detail_state["off_told"] = True
         return None
-    result = None
-    for attempt in range(2):
-        result = call_detail(item_id)
-        if result is not None:
-            break
-        time.sleep(1 + attempt)
+    result = call_detail(item_id)
     if result is not None:
         _detail_state["fails"] = 0
         if not _debug_done["detail"]:
@@ -591,12 +643,199 @@ def fetch_item_detail(item_id):
     else:
         _detail_state["fails"] += 1
     _detail_cache[item_id] = result
+    time.sleep(0.5)
+    return result
+
+
+_page = {"session": None, "fails": 0, "off_told": False}
+_page_cache = {}
+
+
+def page_session():
+    if _page["session"] is None:
+        s = requests.Session()
+        s.headers.update({
+            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                           "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-GB,en;q=0.9",
+        })
+        try:
+            s.get(BASE_URL, timeout=12)       # picks up the normal Vinted cookies
+        except requests.RequestException:
+            pass
+        _page["session"] = s
+    return _page["session"]
+
+
+def _json_str(texts, key):
+    pat = re.compile(r'"' + re.escape(key) + r'"\s*:\s*"((?:[^"\\]|\\.)*)"')
+    for txt in texts:
+        m = pat.search(txt)
+        if m:
+            raw = m.group(1)
+            try:
+                return json.loads('"' + raw + '"')
+            except ValueError:
+                return raw
+    return None
+
+
+def _json_num(texts, key):
+    pat = re.compile(r'"' + re.escape(key) + r'"\s*:\s*(-?\d+(?:\.\d+)?)')
+    for txt in texts:
+        m = pat.search(txt)
+        if m:
+            return to_float(m.group(1))
+    return None
+
+
+def _ld_products(page_html):
+    out = []
+    for m in re.finditer(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', page_html, re.S | re.I):
+        try:
+            data = json.loads(m.group(1).strip())
+        except ValueError:
+            continue
+        stack = [data]
+        while stack:
+            x = stack.pop()
+            if isinstance(x, list):
+                stack.extend(x)
+            elif isinstance(x, dict):
+                t = x.get("@type")
+                if t == "Product" or (isinstance(t, list) and "Product" in t):
+                    out.append(x)
+                for v in x.values():
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+    return out
+
+
+def parse_listing_page(page_html):
+    """Pulls description, condition, size, brand, publish time, seller country, reviews and
+    photos out of a Vinted listing page (best effort)."""
+    texts = [page_html, page_html.replace('\\"', '"')]
+    out = {"description": "", "status": None, "size": None, "brand": None, "created_ts": None,
+           "country": None, "rep": None, "rep_count": None, "photos": []}
+
+    prods = _ld_products(page_html)
+    if prods:
+        p = prods[0]
+        desc = p.get("description")
+        if isinstance(desc, str):
+            out["description"] = html_lib.unescape(desc).strip()
+        img = p.get("image")
+        if isinstance(img, str):
+            img = [img]
+        if isinstance(img, list):
+            out["photos"] = [i for i in img if isinstance(i, str) and i.startswith("http")][:6]
+        b = p.get("brand")
+        if isinstance(b, dict) and isinstance(b.get("name"), str):
+            out["brand"] = b["name"]
+    if not out["description"]:
+        og = re.search(r'<meta[^>]+property="og:description"[^>]+content="([^"]*)"', page_html, re.I)
+        if og:
+            out["description"] = html_lib.unescape(og.group(1)).strip()
+    if not out["description"]:
+        d = _json_str(texts, "description")
+        if d:
+            out["description"] = d.strip()
+
+    for txt in texts:
+        m = STATUS_RE.search(txt)
+        if m:
+            out["status"] = m.group(1)
+            break
+    out["size"] = out["size"] or _json_str(texts, "size_title")
+    out["brand"] = out["brand"] or _json_str(texts, "brand_title")
+    created = _json_str(texts, "created_at_ts") or _json_str(texts, "created_at")
+    ts = to_unix(created) if created else None
+    out["created_ts"] = ts if plausible_ts(ts) else None
+    out["country"] = _json_str(texts, "country_iso_code") or _json_str(texts, "country_code")
+    out["rep"] = _json_num(texts, "feedback_reputation")
+    out["rep_count"] = _json_num(texts, "feedback_count")
+
+    if not out["photos"]:
+        found = []
+        for txt in texts:
+            for u in re.findall(r'"full_size_url"\s*:\s*"(https:[^"]+)"', txt):
+                u = u.replace("\\u0026", "&").replace("\\/", "/")
+                if u not in found:
+                    found.append(u)
+            if found:
+                break
+        out["photos"] = found[:4]
+    if out["created_ts"] is None:
+        for u in out["photos"]:
+            ts = ts_from_photo_url(u)
+            if ts:
+                out["created_ts"] = ts
+                break
+    return out
+
+
+def fetch_listing_page(url, item_id):
+    """Reads the listing page itself (cached). Returns parsed details or None."""
+    if item_id in _page_cache:
+        return _page_cache[item_id]
+    if _page["fails"] >= 5:
+        if not _page["off_told"]:
+            print("[WARN] Listing page reads are failing - Vinted may be blocking them. Using search data only.")
+            _page["off_told"] = True
+        return None
+    if urllib.parse.urlparse(url).netloc.lower().endswith(UK_HOST) is False:
+        return None
+    result = None
+    try:
+        r = page_session().get(url, timeout=15)
+        if r.status_code == 200 and len(r.text) > 5000:
+            result = parse_listing_page(r.text)
+        else:
+            print("[WARN] Listing page " + str(item_id) + " returned status " + str(r.status_code))
+    except requests.RequestException as e:
+        print("[WARN] Listing page read failed for " + str(item_id) + ": " + str(e)[:100])
+    useful = bool(result and (result["description"] or result["status"] or result["created_ts"]))
+    if useful:
+        _page["fails"] = 0
+        if _debug_done["page"] < 3:
+            _debug_done["page"] += 1
+            print("[DEBUG] page read " + str(item_id) + ": description=" + str(len(result["description"]))
+                  + " chars, condition=" + str(result["status"]) + ", published=" + str(result["created_ts"])
+                  + ", photos=" + str(len(result["photos"])))
+    else:
+        _page["fails"] += 1
+        result = None
+    _page_cache[item_id] = result
     time.sleep(1)
     return result
 
 
+def merge_missing(d, ex):
+    """Copies details from a fuller read of the listing into the deal, only where missing."""
+    if not ex:
+        return
+    if d.get("country") is None and ex.get("country"):
+        d["country"] = ex["country"]
+    if len(ex.get("photos") or []) > len(d["photos"]):
+        d["photos"] = list(ex["photos"])
+    if d.get("created_ts") is None and ex.get("created_ts"):
+        d["created_ts"] = ex["created_ts"]
+    if not d.get("description") and ex.get("description"):
+        d["description"] = ex["description"]
+    if d.get("fee_estimated") and ex.get("fee") is not None and ex.get("fee_estimated") is False:
+        d["fee"], d["fee_estimated"] = ex["fee"], False
+    if d.get("rep") is None and ex.get("rep") is not None:
+        d["rep"] = ex["rep"]
+    if d.get("rep_count") is None and ex.get("rep_count") is not None:
+        d["rep_count"] = ex["rep_count"]
+    for k in ("brand", "size", "status"):
+        if not d.get(k) and ex.get(k):
+            d[k] = ex[k]
+
+
 # ---------------------------------------------------------------
-# condition checks (shoe channels)
+# condition checks (shoe channels + vintage tees)
 # ---------------------------------------------------------------
 def condition_allowed(channel, status):
     """A KNOWN Vinted condition label: is it one of the allowed ones?"""
@@ -612,7 +851,7 @@ def prefilter_trusted():
 
 
 def condition_verdict(channel, status, text, prefiltered):
-    """Returns (ok, note). Used once the full listing has been fetched."""
+    """Returns (ok, note). Used once the full listing has been read."""
     if channel not in ALLOWED_CONDITIONS:
         return True, None
     if status:
@@ -621,54 +860,86 @@ def condition_verdict(channel, status, text, prefiltered):
         return True, "CONDITION CONFIRMED FROM LISTING TEXT"
     if prefiltered and prefilter_trusted():
         return True, "CONDITION PRE-FILTERED BY VINTED (new / very good)"
-    return (not BLOCK_UNKNOWN_CONDITION), "CONDITION NOT SHOWN - check the photos"
+    return (channel not in BLOCK_UNKNOWN_CONDITION_FOR), "CONDITION NOT SHOWN - check the photos"
+
+
+def tee_type_ok(title):
+    """Vintage tees: must be a t-shirt, a Harley or band tee, and not a modern year."""
+    if not TEE_WORD_RE.search(title):
+        return False
+    if not (HARLEY_RE.search(title) or BAND_RE.search(title)):
+        return False
+    if TEE_MODERN_YEAR_RE.search(title):
+        return False
+    return True
+
+
+def tee_era_note(text):
+    m = TEE_ERA_RE.search(text)
+    return ("ERA: " + m.group(0).lower()) if m else None
+
+
+def console_kind(title):
+    """Sorts a console-channel listing into 'console', 'controller' or None (a game / other)."""
+    low = title.lower().replace("game boy", "gameboy")
+    bundle = bool(CONSOLE_BUNDLE_RE.search(low))
+    storage = bool(CONSOLE_STORAGE_RE.search(low))
+    gamey = bool(CONSOLE_GAME_RE.search(low))
+    if gamey and not (bundle or storage):
+        return None
+    if bundle or storage:
+        return "console"
+    if CONTROLLER_RE.search(low):
+        return "controller"
+    if CONSOLE_STRONG_RE.search(low) or CONSOLE_MODEL_RE.search(low):
+        return "console"
+    return None
 
 
 def enrich_and_verify(d):
-    """Fills gaps from the full listing, then re-checks UK, condition and junk words
-    with the REAL description. Returns (ok, reason, kind)."""
+    """Reads the FULL listing (scraper lookup, then the page itself), then re-checks UK, size,
+    brand, vintage proof, junk words and condition with the real description.
+    Returns (ok, reason, kind)."""
+    ch = d["channel"]
+
     detail = fetch_item_detail(d["id"])
     if detail is not None:
         cur = get_currency(detail)
         if cur is not None and cur not in ("GBP", POUND):
             return False, "currency " + cur, "uk"
-        ex = extract_extras(detail, d["price"])
-        if d["country"] is None:
-            d["country"] = ex["country"]
-        if len(ex["photos"]) > len(d["photos"]):
-            d["photos"] = ex["photos"]
-        if d["created_ts"] is None:
-            d["created_ts"] = ex["created_ts"]
-        if not d["description"]:
-            d["description"] = ex["description"]
-        if d["fee_estimated"] and not ex["fee_estimated"]:
-            d["fee"], d["fee_estimated"] = ex["fee"], False
-        if d["rep"] is None:
-            d["rep"] = ex["rep"]
-        if d["rep_count"] is None:
-            d["rep_count"] = ex["rep_count"]
-        if not d.get("brand"):
-            d["brand"] = ex["brand"]
-        if not d.get("size"):
-            d["size"] = ex["size"]
-        if not d.get("status"):
-            d["status"] = ex["status"]
-        if not d.get("image") and d["photos"]:
-            d["image"] = d["photos"][0]
+        merge_missing(d, extract_extras(detail, d["price"]))
+
+    need_page = ((not d["description"]) or d["created_ts"] is None or d["country"] is None
+                 or (ch in ALLOWED_CONDITIONS and not d.get("status")))
+    if need_page:
+        merge_missing(d, fetch_listing_page(d["url"], d["id"]))
+    if not d.get("image") and d["photos"]:
+        d["image"] = d["photos"][0]
 
     if d["country"] is not None and not is_uk_country(d["country"]):
         return False, "country " + str(d["country"]), "uk"
     if d["country"] is None and UK_REQUIRE_COUNTRY_PROOF:
         return False, "seller country unknown", "uk"
 
-    ch = d["channel"]
     full_text = d["title"] + " " + str(d.get("description") or "")
+
+    # details that were not in the search results are checked now
+    if d.get("size") and not d.get("size_searched") and not size_ok(d.get("kind"), d["size"], full_text):
+        return False, "size '" + str(d["size"]) + "'", "junk"
+    if d.get("brand") and not d.get("brand_searched") and not strict_brand_ok(ch, d["title"], d["brand"]):
+        return False, "brand '" + str(d["brand"]) + "'", "junk"
 
     # the search results have no description, so junk/condition words are checked again here
     if cfg.CONDITION_CHECK_ENABLED and (find_red_flag(full_text) or find_extra_condition_flag(full_text, ch)):
         return False, "worn / damaged wording in the description", "condition"
     if is_banned(full_text, ch):
         return False, "banned word in the description", "junk"
+
+    if ch == "vintage_tees":
+        era = tee_era_note(full_text)
+        if not era:
+            return False, "no vintage proof (single stitch / 80s / 90s / a year up to 2004)", "junk"
+        d["era_note"] = era
 
     if ch in ALLOWED_CONDITIONS:
         ok_c, note = condition_verdict(ch, d.get("status"), full_text, d.get("prefiltered"))
@@ -912,16 +1183,6 @@ def is_accessory_listing(title, channel):
             continue
         return True
     return False
-
-
-def console_listing_ok(title):
-    """Hardware only: a console, handheld, controller or bundle. Single games are rejected."""
-    low = title.lower().replace("game boy", "gameboy")
-    if not (CONSOLE_HW_RE.search(low) or CONSOLE_STORAGE_RE.search(low)):
-        return False
-    if CONSOLE_GAME_RE.search(low) and not CONSOLE_BUNDLE_RE.search(low):
-        return False
-    return True
 
 
 def brand_ok(channel, text):
@@ -1230,6 +1491,8 @@ def build_single_embed(d, collage_ok):
     title_text = d["title"] + " " + str(d.get("description") or "")
 
     flags = []
+    if d.get("type_note"):
+        flags.append(d["type_note"])
     if d.get("discount") is not None:
         flags.append("INSTANT BARGAIN: " + str(int(round(d["discount"] * 100))) + "% below my resell estimate")
     if d.get("era_note"):
@@ -1259,7 +1522,11 @@ def build_single_embed(d, collage_ok):
     desc_lines.append("**" + tier_label(d["net_profit"]) + "**  \u00B7  " + score_stars(roi) + "  deal score")
     desc_lines.append(short_desc(d.get("description")))
 
-    published = "<t:" + str(d["created_ts"]) + ":R>" if d.get("created_ts") else "Unknown"
+    # live relative time: the real publish time when Vinted gives it, otherwise when the bot found it
+    if d.get("created_ts"):
+        pub_name, pub_value = "\u23F1\uFE0F Published", "<t:" + str(d["created_ts"]) + ":R>"
+    else:
+        pub_name, pub_value = "\u23F1\uFE0F Found (publish time unknown)", "<t:" + str(d["found_ts"]) + ":R>"
 
     brand_text = d.get("brand")
     if not brand_text:
@@ -1277,12 +1544,11 @@ def build_single_embed(d, collage_ok):
         mk_field("\U0001F3F7\uFE0F Brand", brand_text),
         mk_field("\U0001F4CF Size", size_text),
         mk_field("\u2728 Condition", d.get("status") or "Not specified"),
-        mk_field("\u23F1\uFE0F Published", published),
+        mk_field(pub_name, pub_value),
         mk_field("\U0001F31F Reviews", reviews_text(d.get("rep"), d.get("rep_count"))),
     ]
 
     links = [
-        "**[\u26A1 Fast Buy](" + fast_buy_url(d["id"]) + ")**",
         "[\U0001F50D View](" + d["url"] + ")",
         "[\U0001F464 Seller Wardrobe](" + wardrobe_url(d.get("seller_id")) + ")",
     ]
@@ -1342,7 +1608,7 @@ def build_bundle_embeds(deals):
         tag = cfg.CATEGORY_TAG.get(x["channel"], "")
         value = (money(x["price"]) + " ask  \u00B7  resell " + money(x["resell"])
                  + "  \u00B7  profit **+" + money(x["net_profit"]) + "**\n"
-                 + "**[\u26A1 Fast Buy](" + fast_buy_url(x["id"]) + ")**  \u00B7  [\U0001F50D View](" + x["url"] + ")")
+                 + "[\U0001F50D View](" + x["url"] + ")")
         lens = lens_link(x.get("image"))
         if lens:
             value += "  \u00B7  " + lens
@@ -1591,9 +1857,9 @@ def run():
 
             query = t["query"]
             base_resell, base_max = float(t["resell"]), float(t["max_buy"])
-            min_buy = float(t.get("min_buy", cfg.MIN_BUY_PRICE))
+            min_buy_target = float(t.get("min_buy", cfg.MIN_BUY_PRICE))
             channel, kind = t["channel"], t.get("kind")
-            postage = float(t.get("postage", cfg.POSTAGE_BY_CHANNEL.get(channel, cfg.POSTAGE_COST)))
+            postage_target = float(t.get("postage", cfg.POSTAGE_BY_CHANNEL.get(channel, cfg.POSTAGE_COST)))
             must_match = t.get("must_match")
             misspelled = bool(t.get("misspelled"))
             require_any = t.get("require_any")
@@ -1669,10 +1935,24 @@ def run():
                         seen[item_id] = today
                         continue
 
-                    if channel == "consoles" and not console_listing_ok(title):
-                        stats["keyword_missing"] += 1
-                        seen[item_id] = today
-                        continue
+                    # consoles: sort into console / controller / game (games are dropped)
+                    console_type = None
+                    if channel == "consoles":
+                        console_type = console_kind(title)
+                        if console_type is None:
+                            stats["keyword_missing"] += 1
+                            seen[item_id] = today
+                            continue
+
+                    # vintage tees: must be a tee, and a Harley or band tee (vintage proof is checked
+                    # on the full listing later, so a description can prove it too)
+                    era_note = None
+                    if channel == "vintage_tees":
+                        if not tee_type_ok(title):
+                            stats["keyword_missing"] += 1
+                            seen[item_id] = today
+                            continue
+                        era_note = tee_era_note(text)
 
                     if cfg.BRAND_CHECK_ENABLED and not misspelled and not brand_ok(channel, text + " " + brand_field):
                         stats["brand_mismatch"] += 1
@@ -1691,7 +1971,7 @@ def run():
                         continue
 
                     # condition filter: a KNOWN condition that is not allowed is blocked here
-                    # (unknown ones are checked again after the full listing is fetched)
+                    # (unknown ones are checked again after the full listing is read)
                     status_now = get_status(item)
                     if status_now and channel in ALLOWED_CONDITIONS:
                         allowed_now = condition_allowed(channel, status_now)
@@ -1710,7 +1990,6 @@ def run():
                         continue
 
                     # football shirts: must look 90s/00s (or have a classic sponsor)
-                    era_note = None
                     if channel == "football":
                         era_note = football_era(text)
                         if not era_note:
@@ -1730,7 +2009,21 @@ def run():
                         seen[item_id] = today
                         continue
 
+                    postage = postage_target
+                    min_buy = min_buy_target
                     resell, max_buy, tier_word, model_name = apply_tier(channel, title, base_resell, base_max, postage)
+
+                    # controllers: priced as a controller, never as a console
+                    type_note = None
+                    if console_type == "controller":
+                        resell = cfg.CONTROLLER_RESELL
+                        max_buy = cfg.CONTROLLER_MAX_PRICE
+                        tier_word, model_name = None, None
+                        postage = cfg.CONTROLLER_POSTAGE
+                        min_buy = cfg.CONTROLLER_MIN_PRICE
+                        type_note = ("CONTROLLER ONLY - priced as a controller (" + money(resell)
+                                     + " resell), sent at " + money(cfg.CONTROLLER_MAX_PRICE) + " or less")
+
                     if model_name:
                         market.setdefault((channel, model_name), {})[item_id] = price
 
@@ -1771,6 +2064,10 @@ def run():
                         need_profit = cfg.MIN_PROFIT_BY_CHANNEL.get(channel, cfg.MIN_NET_PROFIT)
                         need_roi = cfg.ROI_BY_CHANNEL.get(channel, cfg.MIN_ROI)
 
+                    if console_type == "controller":
+                        max_buy = cfg.CONTROLLER_MAX_PRICE
+                        need_profit, need_roi = cfg.CONTROLLER_MIN_PROFIT, cfg.CONTROLLER_MIN_ROI
+
                     if not (min_buy <= price <= max_buy):
                         stats["price_out_of_range"] += 1
                         continue
@@ -1784,8 +2081,11 @@ def run():
                     # INSTANT BARGAIN: must be well below the resell estimate AND leave real profit
                     discount = (1.0 - price / resell) if resell > 0 else 0.0
                     if cfg.INSTANT_BARGAIN_ENABLED:
-                        min_disc, min_prof = cfg.INSTANT_BARGAIN_BY_CHANNEL.get(
-                            channel, (cfg.INSTANT_BARGAIN_MIN_DISCOUNT, cfg.INSTANT_BARGAIN_MIN_PROFIT))
+                        if console_type == "controller":
+                            min_disc, min_prof = cfg.CONTROLLER_BARGAIN
+                        else:
+                            min_disc, min_prof = cfg.INSTANT_BARGAIN_BY_CHANNEL.get(
+                                channel, (cfg.INSTANT_BARGAIN_MIN_DISCOUNT, cfg.INSTANT_BARGAIN_MIN_PROFIT))
                         if discount < min_disc or net_profit < min_prof:
                             stats["not_bargain"] += 1
                             near_misses.append((net_profit, title, price))
@@ -1811,18 +2111,20 @@ def run():
                     if fp:
                         queued_fps.add(fp)
                     deals.append({
-                        "id": item_id, "title": title, "price": price,
+                        "id": item_id, "title": title, "price": price, "kind": kind,
                         "url": full_url(field(item, "url")), "image": get_image_url(item),
                         "photos": ex["photos"], "created_ts": ex["created_ts"],
+                        "found_ts": int(time.time()),
                         "description": ex["description"] or desc.strip(),
                         "fee": ex["fee"], "fee_estimated": ex["fee_estimated"],
                         "country": ex["country"], "avatar": seller_avatar(item),
                         "rep": ex["rep"], "rep_count": ex["rep_count"],
-                        "size": size_title or ex["size"],
+                        "size": size_title or ex["size"], "size_searched": bool(size_title),
                         "status": ex["status"],
-                        "brand": brand_field or ex["brand"],
+                        "brand": brand_field or ex["brand"], "brand_searched": bool(brand_field),
                         "resell": resell, "net_profit": net_profit, "channel": channel,
                         "discount": discount, "prefiltered": bool(filtered), "cond_note": None,
+                        "type_note": type_note, "console_type": console_type,
                         "tier_word": tier_word, "model": model_name, "rare_word": rare_word,
                         "misspelled": misspelled,
                         "seller_login": seller["login"], "seller_id": seller["id"],
@@ -1876,25 +2178,33 @@ def run():
             u["profit"] = sum(x["net_profit"] for x in u["deals"])
         units.sort(key=lambda u: u["profit"], reverse=True)
 
-        to_send = []
+        # read the FULL listing of the best deals first (UK, description, condition, size, publish
+        # time) and keep going until the per-run limits are reached
+        verified = []
         per_channel = {}
+        verify_deadline = START_TIME + cfg.TIME_BUDGET_SECONDS + cfg.VERIFY_EXTRA_SECONDS
+        debug_printed = 0
         for u in units:
-            if len(to_send) >= cfg.MAX_ALERTS_PER_RUN:
+            if len(verified) >= cfg.MAX_ALERTS_PER_RUN:
+                break
+            if time.time() > verify_deadline:
+                print("[INFO] Verification time limit reached - the rest wait for the next run")
                 break
             if u["type"] == "single":
-                d = u["deals"][0]
-                limit = cfg.MAX_ALERTS_BY_CHANNEL.get(d["channel"], cfg.MAX_ALERTS_PER_CHANNEL)
-                if per_channel.get(d["channel"], 0) >= limit:
+                dch = u["deals"][0]["channel"]
+                limit = cfg.MAX_ALERTS_BY_CHANNEL.get(dch, cfg.MAX_ALERTS_PER_CHANNEL)
+                if per_channel.get(dch, 0) >= limit:
                     continue
-                per_channel[d["channel"]] = per_channel.get(d["channel"], 0) + 1
-            to_send.append(u)
-
-        # final UK + condition check on the FULL listing (real description, fee, photos, reviews)
-        verified = []
-        for u in to_send:
             keep = []
             for d in u["deals"]:
                 ok, reason, kind_blocked = enrich_and_verify(d)
+                if debug_printed < 3:
+                    debug_printed += 1
+                    print("[DEBUG] published time for '" + d["title"][:40] + "': "
+                          + (str(d["created_ts"]) if d["created_ts"] else "NOT FOUND")
+                          + " | description " + str(len(d.get("description") or "")) + " chars"
+                          + " | condition " + str(d.get("status")) + " | photo: "
+                          + str((d["photos"] or ["none"])[0])[:110])
                 if ok:
                     keep.append(d)
                 else:
@@ -1911,6 +2221,9 @@ def run():
             u["deals"] = keep
             if u["type"] == "bundle" and len(keep) < cfg.BUNDLE_MIN_ITEMS:
                 u["type"] = "single"
+            if u["type"] == "single":
+                dch = keep[0]["channel"]
+                per_channel[dch] = per_channel.get(dch, 0) + 1
             verified.append(u)
 
         sent = 0
@@ -1945,10 +2258,6 @@ def run():
                     stats["bundles"] += 1
             time.sleep(1)
         stats["sent"] = sent
-
-        held_deals = sum(len(u["deals"]) for u in units) - sum(len(u["deals"]) for u in to_send)
-        if held_deals > 0:
-            print("[INFO] " + str(held_deals) + " more qualifying deals held for next run")
 
         day["runs"] = day.get("runs", 0) + 1
         for k in STAT_KEYS:
