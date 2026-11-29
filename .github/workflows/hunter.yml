@@ -2,7 +2,7 @@ name: Deal Hunter Workflow
 
 on:
   schedule:
-    - cron: '*/10 * * * *'      # every 5 minutes, 24/7 (GitHub's fastest allowed interval)
+    - cron: '*/5 * * * *'      # every 5 minutes, 24/7 (GitHub's fastest allowed interval)
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   run-hunter:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 50
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,7 +32,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run bot
-        timeout-minutes: 12
+        timeout-minutes: 40
         env:
           DISCORD_WEBHOOK_CARHARTT: ${{ secrets.DISCORD_WEBHOOK_CARHARTT }}
           DISCORD_WEBHOOK_RALPHLAUREN: ${{ secrets.DISCORD_WEBHOOK_RALPHLAUREN }}
@@ -53,7 +53,7 @@ jobs:
         run: |
           git config user.name "hunter-bot"
           git config user.email "hunter-bot@users.noreply.github.com"
-          for f in seen.json stats.json alerted.json recent_sellers.json; do
+          for f in seen.json stats.json alerted.json recent_sellers.json prices.json; do
             if [ -f "$f" ]; then git add "$f"; fi
           done
           if ! git diff --cached --quiet; then
